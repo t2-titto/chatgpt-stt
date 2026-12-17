@@ -1,0 +1,187 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const ACCELERATOR = '<Caps_Lock>';
+const SIGUSR1 = 10;
+const SIGTERM = 15;
+
+export default class ChatGPTSttExtension extends Extension {
+    enable() {
+        this._proc = null;
+        this._stopping = false;
+        this._disabled = false;
+        this._focusedWindow = null;
+        this._inputSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
+        this._oldXkbOptions = this._inputSettings.get_strv('xkb-options');
+        this._newXkbOptions = [...this._oldXkbOptions];
+        if (!this._newXkbOptions.includes('caps:none'))
+            this._newXkbOptions.push('caps:none');
+
+        if (this._newXkbOptions.join('\0') !== this._oldXkbOptions.join('\0'))
+            this._inputSettings.set_strv('xkb-options', this._newXkbOptions);
+
+        this._actionId = global.display.grab_accelerator(
+            ACCELERATOR,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT
+        );
+        if (!this._actionId) {
+            this._restoreCapsLock();
+            Main.notify('ChatGPT STT', 'Caps Lock shortcut could not be registered. No settings were kept.');
+            logError(new Error(`Failed to register ${ACCELERATOR}`), 'ChatGPT STT');
+            return;
+        }
+
+        this._acceleratorId = global.display.connect('accelerator-activated', (_display, action) => {
+            if (action === this._actionId)
+                this._toggle();
+        });
+        Main.notify('ChatGPT STT', 'Ready. Press Caps Lock to start, then press it again to transcribe.');
+    }
+
+    disable() {
+        this._disabled = true;
+        if (this._proc) {
+            try {
+                this._proc.send_signal(SIGTERM);
+            } catch (error) {
+                logError(error, 'ChatGPT STT: stopping recorder');
+            }
+        }
+        this._proc = null;
+        if (this._acceleratorId) {
+            global.display.disconnect(this._acceleratorId);
+            this._acceleratorId = 0;
+        }
+        if (this._actionId) {
+            global.display.ungrab_accelerator(this._actionId);
+            this._actionId = 0;
+        }
+        this._restoreCapsLock();
+    }
+
+    _restoreCapsLock() {
+        if (!this._inputSettings || !this._newXkbOptions || !this._oldXkbOptions)
+            return;
+        const current = this._inputSettings.get_strv('xkb-options');
+        if (current.join('\0') === this._newXkbOptions.join('\0'))
+            this._inputSettings.set_strv('xkb-options', this._oldXkbOptions);
+        this._inputSettings = null;
+    }
+
+    _toggle() {
+        if (this._stopping) {
+            Main.notify('ChatGPT STT', 'Finishing the previous dictation.');
+            return;
+        }
+
+        if (this._proc) {
+            this._stopping = true;
+            Main.notify('ChatGPT STT', 'Transcribing…');
+            try {
+                this._proc.send_signal(SIGUSR1);
+            } catch (error) {
+                logError(error, 'ChatGPT STT: stopping microphone');
+                this._finishWithError('Could not stop microphone capture.');
+            }
+            return;
+        }
+
+        this._focusedWindow = global.display.get_focus_window();
+        const runner = GLib.build_filenamev([
+            GLib.get_home_dir(), '.local', 'opt', 'chatgpt-stt', 'ptt_runner.py',
+        ]);
+        try {
+            this._proc = Gio.Subprocess.new(
+                ['/usr/bin/python3', runner],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+            );
+        } catch (error) {
+            logError(error, 'ChatGPT STT: starting dictation');
+            this._finishWithError(`Could not start dictation: ${error.message}`);
+            return;
+        }
+
+        Main.notify('ChatGPT STT', 'Recording. Press Caps Lock again to finish.');
+        this._proc.communicate_utf8_async(null, null, (proc, result) => {
+            let stdout = '';
+            let stderr = '';
+            try {
+                const [ok, out, err] = proc.communicate_utf8_finish(result);
+                if (!ok)
+                    throw new Error('Unable to read the transcription result.');
+                stdout = out ?? '';
+                stderr = err ?? '';
+            } catch (error) {
+                if (!this._disabled)
+                    this._finishWithError(error.message);
+                return;
+            }
+            this._proc = null;
+            this._stopping = false;
+            if (this._disabled)
+                return;
+            this._handleResult(stdout, stderr);
+        });
+    }
+
+    _finishWithError(message) {
+        this._proc = null;
+        this._stopping = false;
+        if (!this._disabled)
+            Main.notify('ChatGPT STT', message);
+    }
+
+    _handleResult(stdout, stderr) {
+        let result;
+        try {
+            result = JSON.parse(stdout.trim());
+        } catch (_error) {
+            const detail = stderr.trim().split('\n').pop();
+            this._finishWithError(detail || 'Transcription returned no readable result.');
+            return;
+        }
+        if (result.error) {
+            this._finishWithError(String(result.error).slice(0, 240));
+            return;
+        }
+        const text = String(result.text ?? '').trim();
+        if (!text) {
+            this._finishWithError('No speech was detected.');
+            return;
+        }
+
+        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+        const currentWindow = global.display.get_focus_window();
+        if (this._focusedWindow && currentWindow === this._focusedWindow) {
+            try {
+                this._pasteClipboard();
+                Main.notify('ChatGPT STT', result.recording_limit_reached
+                    ? 'Recording limit reached. Transcript inserted.'
+                    : 'Transcript inserted.');
+            } catch (error) {
+                logError(error, 'ChatGPT STT: paste failed');
+                Main.notify('ChatGPT STT', 'Transcript copied, but automatic paste failed. Press Ctrl+V.');
+            }
+        } else {
+            Main.notify('ChatGPT STT', 'Transcript copied. Focus changed; paste it with Ctrl+V.');
+        }
+        this._focusedWindow = null;
+    }
+
+    _pasteClipboard() {
+        const seat = Clutter.get_default_backend().get_default_seat();
+        const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        if (!keyboard)
+            throw new Error('GNOME could not create a virtual keyboard for pasting.');
+        const now = GLib.get_monotonic_time();
+        keyboard.notify_keyval(now, Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(now + 1, Clutter.KEY_v, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(now + 2, Clutter.KEY_v, Clutter.KeyState.RELEASED);
+        keyboard.notify_keyval(now + 3, Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+    }
+}

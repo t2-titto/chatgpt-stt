@@ -7,31 +7,97 @@ REPO_URL="${CHATGPT_STT_REPO_URL:-https://github.com/t2-titto/chatgpt-stt.git}"
 BRANCH="${CHATGPT_STT_BRANCH:-main}"
 INSTALL_DIR="${CHATGPT_STT_HOME:-$HOME/.local/opt/chatgpt-stt}"
 BIN_DIR="${CHATGPT_STT_BIN_DIR:-$HOME/.local/bin}"
+EXT_UUID="chatgpt-stt@abed.local"
+EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
+
 FORCE=false
 CHECK_ONLY=false
 UNINSTALL=false
+WITH_EXTENSION=false
+
+NEEDS_SHELL_RELOAD=false
+SHELL_RC_UPDATED=""
+NEEDS_LOGOUT=false
+INSTALL_ACTION=""
+INSTALLED_SHA=""
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    IS_TTY=true
     C_RESET=$'\033[0m'
     C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
     C_GREEN=$'\033[32m'
     C_YELLOW=$'\033[33m'
     C_RED=$'\033[31m'
     C_CYAN=$'\033[36m'
+    C_BLUE=$'\033[34m'
 else
+    IS_TTY=false
     C_RESET=""
     C_BOLD=""
+    C_DIM=""
     C_GREEN=""
     C_YELLOW=""
     C_RED=""
     C_CYAN=""
+    C_BLUE=""
 fi
 
-info() { printf '%s[info]%s %s\n' "$C_CYAN" "$C_RESET" "$*"; }
-ok()   { printf '%s[ok]%s   %s\n' "$C_GREEN" "$C_RESET" "$*"; }
-warn() { printf '%s[warn]%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
-err()  { printf '%s[err]%s  %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
+banner() {
+    printf '%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_CYAN" "$C_RESET"
+    printf '%s│%s  %schatgpt-stt%s — ChatGPT Desktop Speech-to-Text CLI       %s│%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_CYAN" "$C_RESET"
+    printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_CYAN" "$C_RESET"
+}
+
+step() { printf '\n%s[%s]%s %s%s%s\n' "$C_BLUE$C_BOLD" "$1" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"; }
+info() { printf '  %s•%s %s\n' "$C_CYAN" "$C_RESET" "$*"; }
+ok()   { printf '  %s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '  %s!%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+err()  { printf '  %s✗%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; }
 die()  { err "$*"; exit 1; }
+
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+run_with_spinner() {
+    local label="$1"
+    shift
+    local log_file
+    log_file="$(mktemp "${TMPDIR:-/tmp}/chatgpt-stt-install.XXXXXX")"
+
+    if [ "$IS_TTY" = true ]; then
+        "$@" >"$log_file" 2>&1 &
+        local pid=$!
+        local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+        local i=0
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '\r  %s%s%s %s' "$C_CYAN" "${frames[$((i % ${#frames[@]}))]}" "$C_RESET" "$label"
+            i=$((i + 1))
+            sleep 0.08
+        done
+        local rc=0
+        wait "$pid" || rc=$?
+        printf '\r\033[2K'
+        if [ "$rc" -ne 0 ]; then
+            err "$label failed (exit $rc):"
+            sed 's/^/    /' "$log_file" >&2 || true
+            rm -f "$log_file"
+            return "$rc"
+        fi
+    else
+        info "$label..."
+        local rc=0
+        "$@" >"$log_file" 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            err "$label failed (exit $rc):"
+            sed 's/^/    /' "$log_file" >&2 || true
+            rm -f "$log_file"
+            return "$rc"
+        fi
+    fi
+
+    rm -f "$log_file"
+    return 0
+}
 
 usage() {
     cat <<'EOF'
@@ -41,13 +107,14 @@ Usage:
   install.sh [options]
 
 Options:
-  --dir <path>       Install directory (default: ~/.local/opt/chatgpt-stt)
-  --bin-dir <path>   Launcher bin directory (default: ~/.local/bin)
-  --branch <name>    Git branch to track (default: main)
-  --force            Reinstall/reset if target directory is dirty or diverged
-  --check, --status  Verify current installation and run selftest without modifying
-  --uninstall        Remove installed files and launcher
-  -h, --help         Show this help message
+  --dir <path>        Install directory (default: ~/.local/opt/chatgpt-stt)
+  --bin-dir <path>    Launcher bin directory (default: ~/.local/bin)
+  --branch <name>     Git branch to track (default: main)
+  --with-extension    Also install/enable the GNOME 50 Caps Lock dictation extension
+  --force             Reinstall/reset if target directory is dirty or diverged
+  --check, --status   Verify current installation, auth, and run selftest without modifying
+  --uninstall         Remove installed files, launcher, and GNOME extension (if present)
+  -h, --help          Show this help message
 EOF
 }
 
@@ -61,6 +128,10 @@ while [ $# -gt 0 ]; do
                 --branch)  BRANCH="$2" ;;
             esac
             shift 2
+            ;;
+        --with-extension)
+            WITH_EXTENSION=true
+            shift
             ;;
         --force)
             FORCE=true
@@ -86,8 +157,6 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-have_cmd() { command -v "$1" >/dev/null 2>&1; }
-
 sha256_file() {
     python3 - "$1" <<'PY'
 import hashlib, sys
@@ -96,11 +165,36 @@ print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())
 PY
 }
 
+pkg_hint() {
+    local pkg="$1"
+    if have_cmd apt-get; then
+        printf 'sudo apt install %s' "$pkg"
+    elif have_cmd dnf; then
+        printf 'sudo dnf install %s' "$pkg"
+    elif have_cmd pacman; then
+        printf 'sudo pacman -S %s' "$pkg"
+    elif have_cmd brew; then
+        printf 'brew install %s' "$pkg"
+    else
+        printf 'install %s via your package manager' "$pkg"
+    fi
+}
+
 do_uninstall() {
+    banner
+    step "1/1" "Uninstalling chatgpt-stt"
     local removed=false
     if [ -e "$BIN_DIR/chatgpt-stt" ] || [ -L "$BIN_DIR/chatgpt-stt" ]; then
         rm -f "$BIN_DIR/chatgpt-stt"
         ok "Removed launcher $BIN_DIR/chatgpt-stt"
+        removed=true
+    fi
+    if [ -d "$EXT_DIR" ]; then
+        if have_cmd gnome-extensions; then
+            gnome-extensions disable "$EXT_UUID" >/dev/null 2>&1 || true
+        fi
+        rm -rf "$EXT_DIR"
+        ok "Removed GNOME extension $EXT_DIR"
         removed=true
     fi
     if [ -d "$INSTALL_DIR" ]; then
@@ -111,111 +205,35 @@ do_uninstall() {
     if [ "$removed" = false ]; then
         info "chatgpt-stt is not installed at $INSTALL_DIR or $BIN_DIR/chatgpt-stt"
     else
-        ok "chatgpt-stt uninstalled."
+        ok "chatgpt-stt uninstalled cleanly."
     fi
 }
 
 check_prereqs() {
+    step "1/5" "Checking prerequisites"
     local missing=()
     have_cmd git || missing+=("git")
     have_cmd python3 || missing+=("python3")
     if [ "${#missing[@]}" -gt 0 ]; then
-        die "Missing required tool(s): ${missing[*]}. Install them with your package manager (e.g. apt install ${missing[*]}) and re-run."
+        die "Missing required tool(s): ${missing[*]}. Run: $(pkg_hint "${missing[*]}")"
     fi
 
+    local pyver
+    pyver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')"
     if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
-        local pyver
-        pyver="$(python3 --version 2>&1 || true)"
-        die "Python 3.10+ is required (found: ${pyver})."
+        die "Python 3.10+ is required (found Python $pyver)."
     fi
-}
-
-verify_install() {
-    local launcher="$BIN_DIR/chatgpt-stt"
-    local venv_py="$INSTALL_DIR/.venv/bin/python"
-
-    [ -x "$launcher" ] || die "Launcher missing or not executable: $launcher"
-    [ -x "$venv_py" ] || die "Virtualenv Python missing: $venv_py"
-
-    info "Running verification checks..."
-    local st_out
-    st_out="$("$launcher" --selftest)" || die "chatgpt-stt --selftest failed"
-    [ "$st_out" = "selftest ok" ] || die "Unexpected selftest output: $st_out"
-    ok "chatgpt-stt --selftest passed"
-
-    "$launcher" --help >/dev/null || die "chatgpt-stt --help failed"
-    ok "chatgpt-stt --help passed"
-
-    "$venv_py" -c '
-import websockets
-from websockets.asyncio.client import CONNECTING, ClientConnection
-from websockets.datastructures import Headers
-import curl_cffi.requests
-' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
-    ok "Python dependencies verified (websockets, curl_cffi)"
-}
-
-check_runtime_env() {
-    printf '\n'
-    info "Runtime readiness:"
-
-    case ":$PATH:" in
-        *":$BIN_DIR:"*)
-            ok "PATH includes $BIN_DIR"
-            ;;
-        *)
-            warn "$BIN_DIR is not in your current PATH."
-            local rc_file=""
-            if [ -n "${ZSH_VERSION:-}" ] || [[ "${SHELL:-}" == */zsh ]]; then
-                rc_file="$HOME/.zshrc"
-            elif [ -n "${BASH_VERSION:-}" ] || [[ "${SHELL:-}" == */bash ]]; then
-                rc_file="$HOME/.bashrc"
-            else
-                rc_file="$HOME/.profile"
-            fi
-            local export_line="export PATH=\"$BIN_DIR:\$PATH\""
-            if [ "$CHECK_ONLY" = false ] && [ -n "$rc_file" ]; then
-                if [ ! -f "$rc_file" ] || ! grep -Fq "$BIN_DIR" "$rc_file" 2>/dev/null; then
-                    printf '\n# Added by chatgpt-stt installer\n%s\n' "$export_line" >> "$rc_file"
-                    ok "Added $BIN_DIR to $rc_file (run: source $rc_file)"
-                else
-                    info "PATH entry already present in $rc_file (open a new shell or run: source $rc_file)"
-                fi
-            else
-                info "Add to your shell config: $export_line"
-            fi
-            ;;
-    esac
-
-    if have_cmd ffmpeg; then
-        ok "ffmpeg found ($(command -v ffmpeg))"
-    else
-        warn "ffmpeg not found — needed for file decoding and --mode batch (install via your package manager)"
-    fi
-
-    if have_cmd parec; then
-        ok "parec found ($(command -v parec))"
-    else
-        warn "parec not found — needed for --live microphone capture (usually in pulseaudio-utils)"
-    fi
-
-    if [ -n "${CHATGPT_ACCESS_TOKEN:-}" ] && [ -n "${CHATGPT_ACCOUNT_ID:-}" ]; then
-        ok "Auth configured via CHATGPT_ACCESS_TOKEN / CHATGPT_ACCOUNT_ID"
-    elif [ -f "$HOME/.codex/auth.json" ]; then
-        ok "Auth file found at ~/.codex/auth.json"
-    else
-        warn "No auth found at ~/.codex/auth.json (sign in with Codex CLI or ChatGPT desktop app, or set CHATGPT_ACCESS_TOKEN & CHATGPT_ACCOUNT_ID)"
-    fi
+    ok "git $(git --version | awk '{print $3}'), Python $pyver"
 }
 
 sync_repo() {
+    step "2/5" "Syncing repository"
     if [ ! -e "$INSTALL_DIR" ]; then
-        info "Installing chatgpt-stt into $INSTALL_DIR..."
         mkdir -p "$(dirname "$INSTALL_DIR")"
-        git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
-        local sha
-        sha="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-        ok "Downloaded chatgpt-stt ($sha)"
+        run_with_spinner "Cloning $REPO_URL ($BRANCH)" git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
+        INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+        INSTALL_ACTION="fresh"
+        ok "Downloaded chatgpt-stt ($INSTALLED_SHA)"
         return 0
     fi
 
@@ -224,10 +242,10 @@ sync_repo() {
             local backup="${INSTALL_DIR}.bak.$(date +%Y%m%d%H%M%S)"
             warn "$INSTALL_DIR is not a git repository; moving it to $backup"
             mv "$INSTALL_DIR" "$backup"
-            git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
-            local sha
-            sha="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-            ok "Installed fresh copy of chatgpt-stt ($sha)"
+            run_with_spinner "Cloning $REPO_URL ($BRANCH)" git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
+            INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+            INSTALL_ACTION="fresh"
+            ok "Installed fresh copy of chatgpt-stt ($INSTALLED_SHA)"
             return 0
         else
             die "$INSTALL_DIR exists but is not a git repository. Re-run with --force to replace it (a backup will be kept)."
@@ -247,16 +265,19 @@ sync_repo() {
         die "$INSTALL_DIR has local modifications. Commit/stash them or re-run with --force to reset."
     fi
 
-    info "Checking for updates..."
-    if ! git -C "$INSTALL_DIR" fetch --quiet origin "$BRANCH"; then
+    if ! run_with_spinner "Checking for updates" git -C "$INSTALL_DIR" fetch --quiet origin "$BRANCH"; then
         warn "Could not reach $REPO_URL to check for updates; continuing with local checkout."
+        INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+        INSTALL_ACTION="offline"
         return 0
     fi
 
     if [ -n "$dirty" ] && [ "$FORCE" = true ]; then
         warn "Resetting local modifications in $INSTALL_DIR (--force)..."
-        git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH"
-        ok "Reset to origin/$BRANCH ($(git -C "$INSTALL_DIR" rev-parse --short HEAD))"
+        git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH" >/dev/null
+        INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+        INSTALL_ACTION="reset"
+        ok "Reset to origin/$BRANCH ($INSTALLED_SHA)"
         return 0
     fi
 
@@ -268,19 +289,26 @@ sync_repo() {
     remote_short="$(git -C "$INSTALL_DIR" rev-parse --short "origin/$BRANCH")"
 
     if [ "$local_sha" = "$remote_sha" ]; then
-        ok "chatgpt-stt is already installed and up to date ($local_short)."
+        INSTALLED_SHA="$local_short"
+        INSTALL_ACTION="uptodate"
+        ok "Already installed and up to date ($local_short)"
     elif [ "$local_sha" = "$base_sha" ]; then
-        info "Update available ($local_short -> $remote_short). Updating..."
         git -C "$INSTALL_DIR" checkout -q "$BRANCH" 2>/dev/null || true
-        git -C "$INSTALL_DIR" pull --ff-only --quiet origin "$BRANCH"
-        ok "Updated chatgpt-stt to $remote_short."
+        run_with_spinner "Updating ($local_short -> $remote_short)" git -C "$INSTALL_DIR" pull --ff-only --quiet origin "$BRANCH"
+        INSTALLED_SHA="$remote_short"
+        INSTALL_ACTION="updated"
+        ok "Updated chatgpt-stt ($local_short -> $remote_short)"
     elif [ "$remote_sha" = "$base_sha" ]; then
+        INSTALLED_SHA="$local_short"
+        INSTALL_ACTION="ahead"
         warn "Local checkout ($local_short) is ahead of origin/$BRANCH ($remote_short). Skipping pull."
     else
         if [ "$FORCE" = true ]; then
             warn "Local checkout diverged from origin/$BRANCH; resetting (--force)..."
-            git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH"
-            ok "Reset chatgpt-stt to $remote_short."
+            git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH" >/dev/null
+            INSTALLED_SHA="$remote_short"
+            INSTALL_ACTION="reset"
+            ok "Reset chatgpt-stt to $remote_short"
         else
             die "Local checkout ($local_short) has diverged from origin/$BRANCH ($remote_short). Re-run with --force to reset."
         fi
@@ -288,6 +316,7 @@ sync_repo() {
 }
 
 setup_venv() {
+    step "3/5" "Setting up Python environment"
     local venv_dir="$INSTALL_DIR/.venv"
     local req_file="$INSTALL_DIR/requirements.txt"
     local stamp_file="$venv_dir/.requirements.sha256"
@@ -301,25 +330,27 @@ setup_venv() {
         return 0
     fi
 
-    info "Setting up Python virtual environment..."
     if have_cmd uv; then
-        if [ ! -x "$venv_dir/bin/python" ] || [ "$FORCE" = true ]; then
-            uv venv --clear --python python3 "$venv_dir" >/dev/null
+        if [ ! -x "$venv_dir/bin/python" ] || [ ! -f "$stamp_file" ] || [ "$FORCE" = true ]; then
+            run_with_spinner "Creating virtual environment (uv)" uv venv --clear --python python3 "$venv_dir"
         fi
-        uv pip install --python "$venv_dir/bin/python" --quiet -r "$req_file"
+        run_with_spinner "Installing Python dependencies (uv)" uv pip install --python "$venv_dir/bin/python" --quiet -r "$req_file"
     else
-        if [ ! -x "$venv_dir/bin/python" ] || [ "$FORCE" = true ]; then
-            python3 -m venv --clear "$venv_dir" || die "Failed to create venv. On Debian/Ubuntu, install python3-venv or uv."
+        if [ ! -x "$venv_dir/bin/python" ] || [ ! -f "$stamp_file" ] || [ "$FORCE" = true ]; then
+            if ! run_with_spinner "Creating virtual environment (venv)" python3 -m venv --clear "$venv_dir"; then
+                die "Failed to create venv. Run: $(pkg_hint "python3-venv") (or install uv)"
+            fi
         fi
-        "$venv_dir/bin/pip" install --quiet --upgrade pip
-        "$venv_dir/bin/pip" install --quiet -r "$req_file"
+        run_with_spinner "Upgrading pip" "$venv_dir/bin/pip" install --quiet --upgrade pip
+        run_with_spinner "Installing Python dependencies (pip)" "$venv_dir/bin/pip" install --quiet -r "$req_file"
     fi
 
     printf '%s\n' "$req_hash" > "$stamp_file"
-    ok "Installed Python dependencies into $venv_dir"
+    ok "Installed Python dependencies (websockets, curl_cffi)"
 }
 
 install_launcher() {
+    step "4/5" "Installing CLI launcher"
     mkdir -p "$BIN_DIR"
     local launcher="$BIN_DIR/chatgpt-stt"
     cat > "$launcher" <<EOF
@@ -328,6 +359,205 @@ exec "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/chatgpt_stt.py" "\$@"
 EOF
     chmod 0755 "$launcher"
     ok "Installed launcher $launcher"
+
+    if [ "$WITH_EXTENSION" = true ] || [ -d "$EXT_DIR" ]; then
+        install_gnome_extension
+    fi
+}
+
+install_gnome_extension() {
+    local src_ext="$INSTALL_DIR/gnome-extension"
+    [ -d "$src_ext" ] || { warn "gnome-extension/ not found in $INSTALL_DIR; skipping extension install."; return 0; }
+
+    cp "$src_ext/ptt_runner.py" "$INSTALL_DIR/ptt_runner.py"
+    chmod 0755 "$INSTALL_DIR/ptt_runner.py"
+
+    mkdir -p "$EXT_DIR"
+    cp "$src_ext/extension.js" "$src_ext/metadata.json" "$EXT_DIR/"
+    ok "Installed GNOME Caps Lock extension to $EXT_DIR"
+
+    if have_cmd gnome-extensions && gnome-extensions list --user 2>/dev/null | grep -qx "$EXT_UUID"; then
+        gnome-extensions enable "$EXT_UUID" >/dev/null 2>&1 || true
+        ok "Enabled GNOME extension $EXT_UUID"
+    else
+        NEEDS_LOGOUT=true
+        if have_cmd gsettings; then
+            python3 - "$EXT_UUID" <<'PY' >/dev/null 2>&1 || true
+import ast, subprocess, sys
+uuid = sys.argv[1]
+raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
+if raw.startswith("@as "):
+    raw = "[]"
+exts = ast.literal_eval(raw)
+if uuid not in exts:
+    exts.append(uuid)
+    subprocess.check_call(["gsettings", "set", "org.gnome.shell", "enabled-extensions", str(exts)])
+PY
+            ok "Queued $EXT_UUID in GNOME enabled-extensions for next login"
+        fi
+    fi
+}
+
+check_auth_and_chatgpt() {
+    if [ -n "${CHATGPT_ACCESS_TOKEN:-}" ] && [ -n "${CHATGPT_ACCOUNT_ID:-}" ]; then
+        ok "Auth: configured via CHATGPT_ACCESS_TOKEN / CHATGPT_ACCOUNT_ID"
+        return 0
+    fi
+
+    local auth_file="$HOME/.codex/auth.json"
+    if [ ! -f "$auth_file" ]; then
+        warn "Auth: ~/.codex/auth.json not found"
+        if have_cmd codex; then
+            info "  Run 'codex login' (or sign in via the ChatGPT desktop app) to create it."
+        else
+            info "  Sign in with the ChatGPT/Codex desktop app or Codex CLI to create ~/.codex/auth.json."
+        fi
+        return 0
+    fi
+
+    local auth_report
+    auth_report="$(python3 - "$auth_file" <<'PY'
+import base64, json, os, stat, sys, time
+from pathlib import Path
+
+p = Path(sys.argv[1])
+mode = stat.S_IMODE(p.stat().st_mode)
+perm_warn = " (warning: file is group/world-readable, recommend chmod 600)" if (mode & 0o077) else ""
+
+try:
+    data = json.loads(p.read_text())
+except Exception as exc:
+    print(f"ERR:invalid JSON in ~/.codex/auth.json ({exc})")
+    sys.exit(0)
+
+tokens = data.get("tokens") or {}
+token = tokens.get("access_token")
+account = tokens.get("account_id")
+if not token or not account:
+    print("ERR:~/.codex/auth.json is missing tokens.access_token or tokens.account_id")
+    sys.exit(0)
+
+try:
+    payload = token.split(".")[1]
+    payload += "=" * (-len(payload) % 4)
+    exp = float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
+except Exception:
+    print(f"OK:Auth token present (expiry unreadable){perm_warn}")
+    sys.exit(0)
+
+remaining = int(exp - time.time())
+if remaining <= 0:
+    print(f"ERR:Access token in ~/.codex/auth.json is EXPIRED — open the ChatGPT desktop app or run 'codex login' to refresh{perm_warn}")
+else:
+    hrs, rem = divmod(remaining, 3600)
+    mins = rem // 60
+    print(f"OK:Auth token valid (expires in {hrs}h {mins}m){perm_warn}")
+PY
+)"
+    case "$auth_report" in
+        OK:*)  ok "${auth_report#OK:}" ;;
+        ERR:*) warn "${auth_report#ERR:}" ;;
+        *)     warn "$auth_report" ;;
+    esac
+
+    if have_cmd codex; then
+        ok "Codex CLI found ($(command -v codex))"
+    elif [ -d "/Applications/ChatGPT.app" ] || have_cmd chatgpt || [ -d "$HOME/.config/ChatGPT" ]; then
+        ok "ChatGPT desktop app detected"
+    fi
+}
+
+verify_install() {
+    step "5/5" "Verifying installation & runtime readiness"
+    local launcher="$BIN_DIR/chatgpt-stt"
+    local venv_py="$INSTALL_DIR/.venv/bin/python"
+
+    [ -x "$launcher" ] || die "Launcher missing or not executable: $launcher"
+    [ -x "$venv_py" ] || die "Virtualenv Python missing: $venv_py"
+
+    local st_out
+    st_out="$("$launcher" --selftest)" || die "chatgpt-stt --selftest failed"
+    [ "$st_out" = "selftest ok" ] || die "Unexpected selftest output: $st_out"
+    ok "chatgpt-stt --selftest passed"
+
+    "$launcher" --help >/dev/null || die "chatgpt-stt --help failed"
+    ok "chatgpt-stt --help passed"
+
+    "$venv_py" -c '
+import websockets
+from websockets.asyncio.client import CONNECTING, ClientConnection
+from websockets.datastructures import Headers
+import curl_cffi.requests
+' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
+    ok "Python dependencies verified (websockets, curl_cffi)"
+
+    case ":$PATH:" in
+        *":$BIN_DIR:"*)
+            ok "PATH includes $BIN_DIR"
+            ;;
+        *)
+            NEEDS_SHELL_RELOAD=true
+            warn "$BIN_DIR is not in your current PATH"
+            local rc_file=""
+            if [ -n "${ZSH_VERSION:-}" ] || [[ "${SHELL:-}" == */zsh ]]; then
+                rc_file="$HOME/.zshrc"
+            elif [ -n "${BASH_VERSION:-}" ] || [[ "${SHELL:-}" == */bash ]]; then
+                rc_file="$HOME/.bashrc"
+            else
+                rc_file="$HOME/.profile"
+            fi
+            local export_line="export PATH=\"$BIN_DIR:\$PATH\""
+            if [ "$CHECK_ONLY" = false ] && [ -n "$rc_file" ]; then
+                if [ ! -f "$rc_file" ] || ! grep -Fq "$BIN_DIR" "$rc_file" 2>/dev/null; then
+                    printf '\n# Added by chatgpt-stt installer\n%s\n' "$export_line" >> "$rc_file"
+                    SHELL_RC_UPDATED="$rc_file"
+                    ok "Added $BIN_DIR to $rc_file"
+                else
+                    SHELL_RC_UPDATED="$rc_file"
+                    info "PATH entry already in $rc_file"
+                fi
+            fi
+            ;;
+    esac
+
+    if have_cmd ffmpeg; then
+        ok "ffmpeg found ($(command -v ffmpeg))"
+    else
+        warn "ffmpeg not found — needed for audio file decoding & --mode batch ($(pkg_hint ffmpeg))"
+    fi
+
+    if have_cmd parec; then
+        ok "parec found ($(command -v parec))"
+    else
+        warn "parec not found — needed for --live microphone capture ($(pkg_hint pulseaudio-utils))"
+    fi
+
+    check_auth_and_chatgpt
+}
+
+print_summary() {
+    printf '\n%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_GREEN" "$C_RESET"
+    printf '%s│%s  %schatgpt-stt is ready%s                                    %s│%s\n' "$C_GREEN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_GREEN" "$C_RESET"
+    printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_GREEN" "$C_RESET"
+    [ -n "$INSTALLED_SHA" ] && printf '  Commit:   %s\n' "$INSTALLED_SHA"
+    printf '  Install:  %s\n' "$INSTALL_DIR"
+    printf '  Command:  %s\n' "$BIN_DIR/chatgpt-stt"
+
+    if [ "$NEEDS_LOGOUT" = true ] || [ "$NEEDS_SHELL_RELOAD" = true ]; then
+        printf '\n%sNext steps:%s\n' "$C_BOLD" "$C_RESET"
+        if [ "$NEEDS_SHELL_RELOAD" = true ]; then
+            if [ -n "$SHELL_RC_UPDATED" ]; then
+                printf '  • Reload your shell:  source %s\n' "$SHELL_RC_UPDATED"
+            else
+                printf '  • Add to PATH:        export PATH="%s:$PATH"\n' "$BIN_DIR"
+            fi
+        fi
+        if [ "$NEEDS_LOGOUT" = true ]; then
+            printf '  • Log out and log back in so GNOME Shell loads the Caps Lock extension (%s).\n' "$EXT_UUID"
+        fi
+    fi
+
+    printf '\n  Try: %schatgpt-stt --help%s\n' "$C_CYAN" "$C_RESET"
 }
 
 main() {
@@ -336,15 +566,20 @@ main() {
         exit 0
     fi
 
+    banner
     check_prereqs
 
     if [ "$CHECK_ONLY" = true ]; then
+        step "2/5" "Checking existing installation"
         [ -d "$INSTALL_DIR" ] || die "chatgpt-stt is not installed at $INSTALL_DIR"
         if [ -d "$INSTALL_DIR/.git" ]; then
-            info "Installed commit: $(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+            INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
+            ok "Installed at $INSTALL_DIR ($INSTALLED_SHA)"
+        else
+            ok "Installed at $INSTALL_DIR"
         fi
         verify_install
-        check_runtime_env
+        print_summary
         exit 0
     fi
 
@@ -352,9 +587,7 @@ main() {
     setup_venv
     install_launcher
     verify_install
-    check_runtime_env
-
-    printf '\n%schatgpt-stt is ready!%s Run: chatgpt-stt --help\n' "$C_BOLD$C_GREEN" "$C_RESET"
+    print_summary
 }
 
 main "$@"
