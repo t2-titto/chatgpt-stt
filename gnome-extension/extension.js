@@ -27,6 +27,11 @@ export default class ChatGPTSttExtension extends Extension {
         this._actionId = 0;
         this._grabTimerId = 0;
         this._releaseTimerId = 0;
+        this._hud = null;
+        this._hudDot = null;
+        this._hudLabel = null;
+        this._pulseTimerId = 0;
+        this._pulseUp = false;
 
         this._inputSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
         this._oldXkbOptions = this._inputSettings.get_strv('xkb-options');
@@ -41,7 +46,6 @@ export default class ChatGPTSttExtension extends Extension {
         const releaseFlag = Meta.KeyBindingFlags.TRIGGER_RELEASE ?? 0;
         if (!releaseFlag) {
             this._restoreXkbOptions();
-            Main.notify('ChatGPT STT', 'Mutter TRIGGER_RELEASE is unavailable in this GNOME Shell version.');
             logError(new Error('Meta.KeyBindingFlags.TRIGGER_RELEASE is undefined'), 'ChatGPT STT');
             return;
         }
@@ -76,7 +80,6 @@ export default class ChatGPTSttExtension extends Extension {
                 return;
             }
             this._restoreXkbOptions();
-            Main.notify('ChatGPT STT', `Could not register ${ACCELERATOR} push-to-talk shortcut.`);
             logError(new Error(`Failed to register ${ACCELERATOR} after ${attempt} attempts`), 'ChatGPT STT');
             return;
         }
@@ -92,8 +95,6 @@ export default class ChatGPTSttExtension extends Extension {
             if (action === this._actionId)
                 this._onRelease();
         });
-
-        Main.notify('ChatGPT STT', 'Ready. Hold Caps Lock to speak, release to transcribe.');
     }
 
     disable() {
@@ -106,6 +107,8 @@ export default class ChatGPTSttExtension extends Extension {
             GLib.source_remove(this._releaseTimerId);
             this._releaseTimerId = 0;
         }
+        this._destroyHud();
+
         if (this._proc) {
             try {
                 this._proc.send_signal(SIGTERM);
@@ -141,6 +144,113 @@ export default class ChatGPTSttExtension extends Extension {
         if (current.join('\0') === this._newXkbOptions.join('\0'))
             this._inputSettings.set_strv('xkb-options', this._oldXkbOptions);
         this._inputSettings = null;
+    }
+
+    _showHud(labelText, dotColor) {
+        this._stopPulse();
+        if (!this._hud) {
+            this._hud = new St.BoxLayout({
+                reactive: false,
+                can_focus: false,
+                vertical: false,
+                style: 'background-color: rgba(20, 22, 28, 0.92); border-radius: 999px; padding: 8px 16px; border: 1px solid rgba(255, 255, 255, 0.14); spacing: 10px;',
+                opacity: 0,
+            });
+            this._hudDot = new St.Widget({
+                width: 10,
+                height: 10,
+                y_align: Clutter.ActorAlign.CENTER,
+                style: `background-color: ${dotColor}; border-radius: 999px;`,
+            });
+            this._hudLabel = new St.Label({
+                text: labelText,
+                y_align: Clutter.ActorAlign.CENTER,
+                style: 'color: #f4f4f5; font-size: 13px; font-weight: 600;',
+            });
+            this._hud.add_child(this._hudDot);
+            this._hud.add_child(this._hudLabel);
+            Main.layoutManager.addChrome(this._hud, {affectsStruts: false});
+
+            const monitor = Main.layoutManager.primaryMonitor;
+            if (monitor) {
+                const x = monitor.x + Math.floor((monitor.width - this._hud.width) / 2);
+                const y = monitor.y + monitor.height - 96;
+                this._hud.set_position(x, y);
+            }
+            this._hud.set_pivot_point(0.5, 0.5);
+            this._hud.set_scale(0.92, 0.92);
+            this._hud.ease({
+                opacity: 255,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                duration: 160,
+                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            });
+        } else {
+            this._hudDot.set_style(`background-color: ${dotColor}; border-radius: 999px;`);
+            this._hudLabel.set_text(labelText);
+            const monitor = Main.layoutManager.primaryMonitor;
+            if (monitor) {
+                const x = monitor.x + Math.floor((monitor.width - this._hud.width) / 2);
+                const y = monitor.y + monitor.height - 96;
+                this._hud.set_position(x, y);
+            }
+        }
+
+        this._pulseUp = false;
+        this._hudDot.set_pivot_point(0.5, 0.5);
+        this._pulseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 420, () => {
+            if (!this._hudDot)
+                return GLib.SOURCE_REMOVE;
+            this._pulseUp = !this._pulseUp;
+            this._hudDot.ease({
+                opacity: this._pulseUp ? 120 : 255,
+                scale_x: this._pulseUp ? 0.82 : 1.15,
+                scale_y: this._pulseUp ? 0.82 : 1.15,
+                duration: 380,
+                mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+            });
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _hideHud() {
+        this._stopPulse();
+        if (!this._hud)
+            return;
+        const hud = this._hud;
+        this._hud = null;
+        this._hudDot = null;
+        this._hudLabel = null;
+        hud.ease({
+            opacity: 0,
+            scale_x: 0.92,
+            scale_y: 0.92,
+            duration: 160,
+            mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onComplete: () => {
+                Main.layoutManager.removeChrome(hud);
+                hud.destroy();
+            },
+        });
+    }
+
+    _stopPulse() {
+        if (this._pulseTimerId) {
+            GLib.source_remove(this._pulseTimerId);
+            this._pulseTimerId = 0;
+        }
+    }
+
+    _destroyHud() {
+        this._stopPulse();
+        if (this._hud) {
+            Main.layoutManager.removeChrome(this._hud);
+            this._hud.destroy();
+            this._hud = null;
+            this._hudDot = null;
+            this._hudLabel = null;
+        }
     }
 
     _resolveRunnerPath() {
@@ -181,7 +291,7 @@ export default class ChatGPTSttExtension extends Extension {
             return;
         }
 
-        Main.notify('ChatGPT STT', 'Recording… release Caps Lock to transcribe.');
+        this._showHud('Listening…', '#ef4444');
         const spawnedProc = this._proc;
         spawnedProc.communicate_utf8_async(null, null, (proc, result) => {
             let stdout = '';
@@ -210,7 +320,7 @@ export default class ChatGPTSttExtension extends Extension {
             return;
 
         this._stopping = true;
-        Main.notify('ChatGPT STT', 'Transcribing…');
+        this._showHud('Transcribing…', '#38bdf8');
 
         const targetProc = this._proc;
         const elapsedUs = GLib.get_monotonic_time() - this._pressStartedAt;
@@ -241,11 +351,13 @@ export default class ChatGPTSttExtension extends Extension {
         this._proc = null;
         this._stopping = false;
         this._focusedWindow = null;
-        if (!this._disabled)
-            Main.notify('ChatGPT STT', message);
+        this._hideHud();
+        logError(new Error(message), 'ChatGPT STT');
     }
 
     _handleResult(stdout, stderr) {
+        this._hideHud();
+
         let result;
         try {
             result = JSON.parse(stdout.trim());
@@ -264,7 +376,7 @@ export default class ChatGPTSttExtension extends Extension {
         }
         const text = String(result.text ?? '').trim();
         if (!text) {
-            this._finishWithError('No speech was detected.');
+            this._focusedWindow = null;
             return;
         }
 
@@ -273,15 +385,9 @@ export default class ChatGPTSttExtension extends Extension {
         if (this._focusedWindow && currentWindow === this._focusedWindow) {
             try {
                 this._pasteClipboard();
-                Main.notify('ChatGPT STT', result.recording_limit_reached
-                    ? 'Recording limit reached. Transcript inserted.'
-                    : 'Transcript inserted.');
             } catch (error) {
                 logError(error, 'ChatGPT STT: paste failed');
-                Main.notify('ChatGPT STT', 'Transcript copied, but automatic paste failed. Press Ctrl+V.');
             }
-        } else {
-            Main.notify('ChatGPT STT', 'Transcript copied. Focus changed; paste it with Ctrl+V.');
         }
         this._focusedWindow = null;
     }
