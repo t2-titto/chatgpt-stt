@@ -1,0 +1,356 @@
+{
+  "workspace": {
+    "x": 80,
+    "y": 80,
+    "id": "7c9b40f3-f3cf-4b78-9116-2419bd8251f1",
+    "color": "#6279b5",
+    "title": "Overview (imported)",
+    "description": ""
+  },
+  "revision": 2,
+  "map": {
+    "root": {
+      "data": {
+        "uid": "8bc1b094-1db5-4829-be8a-eaa9cfc789e0",
+        "note": "",
+        "text": "Overview (imported)",
+        "engineering": {
+          "id": "F-522B021A9E",
+          "kind": "feature",
+          "status": "idea",
+          "activity": [],
+          "evidence": [],
+          "dependencies": [],
+          "targetRelease": "",
+          "verification": {
+            "agentTest": false,
+            "ownerTest": false,
+            "verified": false,
+            "inheritedFrom": null
+          }
+        }
+      },
+      "children": [
+        {
+          "data": {
+            "uid": "03582346-8333-4706-b553-daac359089d8",
+            "note": "Speech-to-text through the same endpoints the official ChatGPT/Codex desktop\napp (26.1204.51411) uses, driven from a script.\n\nTwo paths, both verified against the live service:\n\n| path | transport | what the app uses it for |\n|---|---|---|\n| `stream` | `wss://chatgpt.com/backend-api/dictation/stream?dictation_surface=composer&client_type=desktop` | normal dictation: live PCM16 frames, partial transcripts |\n| `batch` | `POST https://chatgpt.com/backend-api/transcribe` | recovery/fallback: one webm/opus upload |\n\nAuth is the app's own OAuth token from `~/.codex/auth.json`\n(`tokens.access_token` + `tokens.account_id`); no cookies are needed.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Overview",
+            "engineering": {
+              "id": "F1",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-49F622AF85"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "92e17032-cda5-4309-b6a6-2b9325f73485",
+            "note": "Install or update with one command:\n\n```bash\ncurl -fsSL https://raw.githubusercontent.com/t2-titto/chatgpt-stt/main/install.sh | bash\n```\n\nRe-running the same command checks for updates, pulls if a newer version is\navailable, verifies the virtual environment, and runs `--selftest`. Useful flags:\n\n```bash\n# Check status without modifying anything\ncurl -fsSL https://raw.githubusercontent.com/t2-titto/chatgpt-stt/main/install.sh | bash -s -- --check\n\n# Uninstall\ncurl -fsSL https://raw.githubusercontent.com/t2-titto/chatgpt-stt/main/install.sh | bash -s -- --uninstall\n```\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Install",
+            "engineering": {
+              "id": "F2",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-F749A727CF"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "69b46418-1e65-4233-95d4-be2d087b7e79",
+            "note": "```bash\n# a file (any format ffmpeg reads)\npython3 chatgpt_stt.py memo.m4a\npython3 chatgpt_stt.py memo.m4a --json\npython3 chatgpt_stt.py memo.m4a --language en\npython3 chatgpt_stt.py memo.m4a --mode batch      # faster for long files\n\n# live audio, still being recorded: raw s16le / 48 kHz / mono on stdin\nparec --format=s16le --rate=48000 --channels=1 | python3 chatgpt_stt.py --live\n# stop cleanly from another shell: pkill -INT parec   (EOF finalizes the stream)\n\n# stdin file\nffmpeg -i in.mp4 -f s16le -ar 48000 -ac 1 - | python3 chatgpt_stt.py --live\n```\n\n`--live` prints partial segments to stderr as the server emits them and the\nfinal text to stdout when the pipe closes. Streaming is paced like a real\nmicrophone for file input; live input is already real-time.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Usage",
+            "engineering": {
+              "id": "F3",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-F314A5B913"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "9462e67d-a471-4d6c-9903-91ff37a42b08",
+            "note": "Request headers, exactly as captured from this client and matching the app:\n\n```\nGET /backend-api/dictation/stream?dictation_surface=composer&client_type=desktop HTTP/1.1\nHost: chatgpt.com\nAccept-Language: en-US\nAuthorization: Bearer <oauth>\nChatGPT-Account-Id: <id>\noriginator: Codex Desktop\nUser-Agent: Codex Desktop/26.1204.51411 (X11; Linux; x64)\nSec-WebSocket-Version: 13\nSec-WebSocket-Key: <random>\nConnection: Upgrade\nUpgrade: websocket\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\nSec-WebSocket-Protocol: chatgpt-dictation, codex-desktop\n```\n\nMessages: `session.start` (PCM16, `sample_rate_hz` 48000, mono, server VAD\nthreshold .5 / prefix 300 ms / silence 500 ms, `provider_mode: streaming_sse`,\n`transcript_delivery_mode: segment`) → `audio.append` with base64 PCM16 every\n2048 samples (~42.7 ms) → 250 ms silence → `session.close`.\nEvents: `speech.started/stopped`, `transcript.segment` (revisions),\n`transcript.final`, `session.updated` (`status: closed`), optional\n`asset.ready`, `session.stop_requested`, `session.error`.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Protocol (stream)",
+            "engineering": {
+              "id": "F4",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-23F0EA5AE5"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "739fb595-1891-4b0b-9ef5-ef28e756e839",
+            "note": "- `max_utterance_duration_ms`: 30 s per utterance; longer speech is split by\n  server VAD into multiple utterances.\n- `session_ttl_ms`: 5 min per WebSocket session; the app opens new segments\n  (`canSplit`) to keep dictating past that.\n- `max_buffer_size_bytes`: 4 MiB of audio per session.\n- Attached audio-file dictation: the app gives up above `600000 ms` (10 min)\n  and falls back to microphone dictation.\n- There is a server-side transcription quota: the app's recovery UI has\n  `rateLimit — Transcription limit reached`. The number is not published and\n  no `x-ratelimit-*` headers come back from these endpoints.\n- No stress testing was run: ~10 short stream sessions and ~6 batch calls in\n  total, all 200, no 429.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Limits (from the app's own code, not guessed)",
+            "engineering": {
+              "id": "F5",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-EDF073FFDA"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "2c2d8588-4a46-4a95-a4db-56d50373c065",
+            "note": "Structurally the requests are the app's: same account and OAuth token, same\npath/query, same originator and UA, same subprotocols and header order, same\nJSON schema and frame cadence. The residual differences are below HTTP:\n\n- stream: Python-OpenSSL TLS instead of Electron's Node TLS (HTTP values and\n  order match; JA3/JA4 does not).\n- batch: curl_cffi's BoringSSL with the Chrome 150 profile vs Chromium 158\n  (same family, not byte-identical), plus curl's implicit `content-length`.\n- The endpoints are undocumented and can change or be gated at any time.\n\nPractical risk is rate limiting, not a ban, if usage stays human-paced. Keep\none session at a time, don't loop, don't parallelise, don't share the token.\nUsing an unofficial client is a terms-of-service grey area; no guarantee.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Ban risk",
+            "engineering": {
+              "id": "F6",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-3A5588B137"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "c8e1e31f-8abe-44b3-9d07-5d3edcd6c6d6",
+            "note": "- `chatgpt_stt.py` — CLI and importable module (`transcribe(path, mode=...)`).\n- `captures/replay-headers.txt` — sanitized live captures of both requests.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Files",
+            "engineering": {
+              "id": "F7",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-CC0F98F23C"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "6b7672b7-09f7-4e5c-b7c1-c66a891f7ea1",
+            "note": "- Token refresh is single-use: never run a second refresher; let the app or\n  Codex CLI refresh `~/.codex/auth.json`, this script only reads it.\n- `--mode auto` streams first and falls back to batch (the app's behaviour).\n- `--selftest` runs the offline checks.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Notes",
+            "engineering": {
+              "id": "F8",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-B54BF333DE"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "dba40aac-7158-43e7-8da7-53c883931357",
+            "note": "- Python\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Tech",
+            "engineering": {
+              "id": "F9",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-3BB78D48D3"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": []
+        },
+        {
+          "data": {
+            "uid": "52d7dfa0-79a8-4a02-a9e1-6bcf4439db84",
+            "note": "Top-level folders of the repository.\n\n_Draft outline imported from https://github.com/t2-titto/chatgpt-stt. Check it against the code before relying on it._",
+            "text": "Code layout",
+            "engineering": {
+              "id": "F10",
+              "kind": "feature",
+              "status": "idea",
+              "aliases": [
+                "F-2E79410E76"
+              ],
+              "activity": [],
+              "evidence": [],
+              "dependencies": [],
+              "targetRelease": "",
+              "verification": {
+                "agentTest": false,
+                "ownerTest": false,
+                "verified": false,
+                "inheritedFrom": null
+              }
+            }
+          },
+          "children": [
+            {
+              "data": {
+                "uid": "587b6b41-2559-4e59-86b5-70200bcf207b",
+                "note": "1 entries.",
+                "text": "captures/",
+                "engineering": {
+                  "id": "F11",
+                  "kind": "feature",
+                  "status": "idea",
+                  "aliases": [
+                    "F-73114314E1"
+                  ],
+                  "activity": [],
+                  "evidence": [],
+                  "dependencies": [],
+                  "targetRelease": "",
+                  "verification": {
+                    "agentTest": false,
+                    "ownerTest": false,
+                    "verified": false,
+                    "inheritedFrom": null
+                  }
+                }
+              },
+              "children": []
+            },
+            {
+              "data": {
+                "uid": "58e58cc6-1049-46b2-9bbe-e3980102eb0b",
+                "note": "3 entries.",
+                "text": "gnome-extension/",
+                "engineering": {
+                  "id": "F12",
+                  "kind": "feature",
+                  "status": "idea",
+                  "aliases": [
+                    "F-D8476E52C1"
+                  ],
+                  "activity": [],
+                  "evidence": [],
+                  "dependencies": [],
+                  "targetRelease": "",
+                  "verification": {
+                    "agentTest": false,
+                    "ownerTest": false,
+                    "verified": false,
+                    "inheritedFrom": null
+                  }
+                }
+              },
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    "view": null,
+    "theme": {
+      "config": {},
+      "template": "default"
+    },
+    "layout": "organizationStructure"
+  }
+}

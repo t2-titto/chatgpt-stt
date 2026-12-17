@@ -1,0 +1,22 @@
+{
+  "format": "thoughts-export-v1",
+  "project": {
+    "id": "78174d87-990f-441d-b2d2-7acdd34667fc",
+    "name": "chatgpt-stt",
+    "repositoryUrl": null
+  },
+  "maps": [
+    {
+      "workspaceId": "7c9b40f3-f3cf-4b78-9116-2419bd8251f1",
+      "title": "Overview (imported)",
+      "version": null,
+      "revision": 2,
+      "markdown": "overview-imported.md",
+      "json": "overview-imported.json",
+      "sha256": {
+        "markdown": "feaaa1a4be80e67dddde58f7ff62047cd0cfff7b5fc8841bfa28bed5c7031fb2",
+        "json": "f99b69de76fda122279367ab4a143b8a07a2fcab7540adc2c7cbb1c4b0751b49"
+      }
+    }
+  ]
+}
