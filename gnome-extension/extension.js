@@ -2,6 +2,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -10,6 +11,9 @@ const ACCELERATOR = 'F13';
 const XKB_OPTION = 'custom:caps_f13';
 const SIGUSR1 = 10;
 const SIGTERM = 15;
+const MAX_GRAB_ATTEMPTS = 6;
+const GRAB_RETRY_MS = 150;
+const MIN_HOLD_US = 250_000;
 
 export default class ChatGPTSttExtension extends Extension {
     enable() {
@@ -17,9 +21,12 @@ export default class ChatGPTSttExtension extends Extension {
         this._stopping = false;
         this._disabled = false;
         this._focusedWindow = null;
+        this._pressStartedAt = 0;
         this._activatedId = 0;
         this._deactivatedId = 0;
         this._actionId = 0;
+        this._grabTimerId = 0;
+        this._releaseTimerId = 0;
 
         this._inputSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
         this._oldXkbOptions = this._inputSettings.get_strv('xkb-options');
@@ -27,7 +34,8 @@ export default class ChatGPTSttExtension extends Extension {
         if (!this._newXkbOptions.includes(XKB_OPTION))
             this._newXkbOptions.push(XKB_OPTION);
 
-        if (this._newXkbOptions.join('\0') !== this._oldXkbOptions.join('\0'))
+        const xkbChanged = this._newXkbOptions.join('\0') !== this._oldXkbOptions.join('\0');
+        if (xkbChanged)
             this._inputSettings.set_strv('xkb-options', this._newXkbOptions);
 
         const releaseFlag = Meta.KeyBindingFlags.TRIGGER_RELEASE ?? 0;
@@ -38,16 +46,43 @@ export default class ChatGPTSttExtension extends Extension {
             return;
         }
 
+        if (xkbChanged) {
+            // Mutter applies XKB changes asynchronously; wait briefly before grabbing F13.
+            this._grabTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, GRAB_RETRY_MS, () => {
+                this._grabTimerId = 0;
+                this._tryRegisterAccelerator(releaseFlag, 1);
+                return GLib.SOURCE_REMOVE;
+            });
+        } else {
+            this._tryRegisterAccelerator(releaseFlag, 1);
+        }
+    }
+
+    _tryRegisterAccelerator(releaseFlag, attempt) {
+        if (this._disabled)
+            return;
+
         this._actionId = global.display.grab_accelerator(
             ACCELERATOR,
             Meta.KeyBindingFlags.IGNORE_AUTOREPEAT | releaseFlag
         );
         if (!this._actionId) {
+            if (attempt < MAX_GRAB_ATTEMPTS) {
+                this._grabTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, GRAB_RETRY_MS, () => {
+                    this._grabTimerId = 0;
+                    this._tryRegisterAccelerator(releaseFlag, attempt + 1);
+                    return GLib.SOURCE_REMOVE;
+                });
+                return;
+            }
             this._restoreXkbOptions();
             Main.notify('ChatGPT STT', `Could not register ${ACCELERATOR} push-to-talk shortcut.`);
-            logError(new Error(`Failed to register ${ACCELERATOR}`), 'ChatGPT STT');
+            logError(new Error(`Failed to register ${ACCELERATOR} after ${attempt} attempts`), 'ChatGPT STT');
             return;
         }
+
+        const bindingName = Meta.external_binding_name_for_action(this._actionId);
+        Main.wm.allowKeybinding(bindingName, Shell.ActionMode.NORMAL);
 
         this._activatedId = global.display.connect('accelerator-activated', (_display, action) => {
             if (action === this._actionId)
@@ -63,6 +98,14 @@ export default class ChatGPTSttExtension extends Extension {
 
     disable() {
         this._disabled = true;
+        if (this._grabTimerId) {
+            GLib.source_remove(this._grabTimerId);
+            this._grabTimerId = 0;
+        }
+        if (this._releaseTimerId) {
+            GLib.source_remove(this._releaseTimerId);
+            this._releaseTimerId = 0;
+        }
         if (this._proc) {
             try {
                 this._proc.send_signal(SIGTERM);
@@ -83,6 +126,8 @@ export default class ChatGPTSttExtension extends Extension {
             this._deactivatedId = 0;
         }
         if (this._actionId) {
+            const bindingName = Meta.external_binding_name_for_action(this._actionId);
+            Main.wm.allowKeybinding(bindingName, Shell.ActionMode.NONE);
             global.display.ungrab_accelerator(this._actionId);
             this._actionId = 0;
         }
@@ -113,7 +158,7 @@ export default class ChatGPTSttExtension extends Extension {
             }
         }
         return GLib.build_filenamev([
-            GLib.get_home_dir(), '.local', 'opt', 'chatgpt-stt', 'gnome-extension', 'ptt_runner.py',
+            GLib.get_home_dir(), '.local', 'opt', 'chatgpt-stt', 'target', 'release', 'ptt-runner',
         ]);
     }
 
@@ -122,6 +167,7 @@ export default class ChatGPTSttExtension extends Extension {
             return;
 
         this._focusedWindow = global.display.get_focus_window();
+        this._pressStartedAt = GLib.get_monotonic_time();
         const runner = this._resolveRunnerPath();
         const argv = runner.endsWith('.py') ? ['/usr/bin/python3', runner] : [runner];
         try {
@@ -164,6 +210,23 @@ export default class ChatGPTSttExtension extends Extension {
 
         this._stopping = true;
         Main.notify('ChatGPT STT', 'Transcribing…');
+
+        const elapsedUs = GLib.get_monotonic_time() - this._pressStartedAt;
+        const remainingMs = Math.max(0, Math.ceil((MIN_HOLD_US - elapsedUs) / 1000));
+        if (remainingMs > 0) {
+            this._releaseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, remainingMs, () => {
+                this._releaseTimerId = 0;
+                this._sendStopSignal();
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
+        this._sendStopSignal();
+    }
+
+    _sendStopSignal() {
+        if (this._disabled || !this._proc)
+            return;
         try {
             this._proc.send_signal(SIGUSR1);
         } catch (error) {

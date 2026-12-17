@@ -164,12 +164,18 @@ def main() -> int:
         limit_reached = (not STOP.is_set()) and (time.monotonic() >= deadline)
         _reap_process(recorder, signal.SIGINT, timeout=6.0)
 
-        try:
-            transcriber.wait(timeout=75)
-        except subprocess.TimeoutExpired:
-            _reap_process(transcriber, signal.SIGKILL, timeout=2.0)
-            print(json.dumps({"error": "Transcription timed out. Try again with a shorter dictation."}))
-            return 1
+        trans_deadline = time.monotonic() + 75.0
+        while transcriber.poll() is None:
+            if CANCEL.is_set():
+                _reap_process(transcriber, signal.SIGTERM, timeout=2.0)
+                print(json.dumps({"cancelled": True}))
+                return 0
+            remaining = trans_deadline - time.monotonic()
+            if remaining <= 0:
+                _reap_process(transcriber, signal.SIGKILL, timeout=2.0)
+                print(json.dumps({"error": "Transcription timed out. Try again with a shorter dictation."}))
+                return 1
+            CANCEL.wait(min(remaining, 0.1))
 
         for t in drain_threads:
             t.join(timeout=2.0)

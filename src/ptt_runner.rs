@@ -183,17 +183,37 @@ async fn main() {
 
     reap_child(&mut recorder, libc::SIGINT, Duration::from_secs(6)).await;
 
-    let status = match tokio::time::timeout(Duration::from_secs(75), transcriber.wait()).await {
-        Ok(Ok(st)) => st,
-        Ok(Err(e)) => {
-            reap_child(&mut transcriber, libc::SIGKILL, Duration::from_secs(2)).await;
-            println!("{}", json!({"error": format!("Transcriber wait error: {e}")}));
-            std::process::exit(1);
-        }
-        Err(_) => {
+    let trans_deadline = Instant::now() + Duration::from_secs(75);
+    let status = loop {
+        let now = Instant::now();
+        if now >= trans_deadline {
             reap_child(&mut transcriber, libc::SIGKILL, Duration::from_secs(2)).await;
             println!("{}", json!({"error": "Transcription timed out. Try again with a shorter dictation."}));
             std::process::exit(1);
+        }
+        let wait_step = trans_deadline - now;
+        tokio::select! {
+            res = transcriber.wait() => {
+                match res {
+                    Ok(st) => break st,
+                    Err(e) => {
+                        reap_child(&mut transcriber, libc::SIGKILL, Duration::from_secs(2)).await;
+                        println!("{}", json!({"error": format!("Transcriber wait error: {e}")}));
+                        std::process::exit(1);
+                    }
+                }
+            }
+            _ = sig_term.recv() => {
+                reap_child(&mut transcriber, libc::SIGTERM, Duration::from_secs(2)).await;
+                println!("{}", json!({"cancelled": true}));
+                return;
+            }
+            _ = sig_int.recv() => {
+                reap_child(&mut transcriber, libc::SIGTERM, Duration::from_secs(2)).await;
+                println!("{}", json!({"cancelled": true}));
+                return;
+            }
+            _ = tokio::time::sleep(wait_step) => {}
         }
     };
 

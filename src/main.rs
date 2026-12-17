@@ -340,15 +340,16 @@ async fn transcribe_stream(
     });
 
     let frame_bytes = 2048 * 2;
+    let mut server_stopped = false;
     if live {
         let mut stdin = tokio::io::stdin();
         let mut buf = vec![0u8; frame_bytes];
-        loop {
+        while !server_stopped {
             let mut filled = 0;
             while filled < frame_bytes {
                 tokio::select! {
                     _ = stop_rx.recv() => {
-                        let _ = write.send(Message::Text(json!({"type": "session.close"}).to_string().into())).await;
+                        server_stopped = true;
                         break;
                     }
                     n = stdin.read(&mut buf[filled..]) => {
@@ -363,7 +364,7 @@ async fn transcribe_stream(
                     break;
                 }
             }
-            if filled == 0 {
+            if server_stopped || filled == 0 {
                 break;
             }
             if filled % 2 == 1 {
@@ -385,7 +386,7 @@ async fn transcribe_stream(
     } else if let Some(pcm_data) = pcm {
         let started = Instant::now();
         let mut offset = 0;
-        while offset < pcm_data.len() {
+        while offset < pcm_data.len() && !server_stopped {
             let end = (offset + frame_bytes).min(pcm_data.len());
             let payload = json!({
                 "type": "audio.append",
@@ -398,17 +399,26 @@ async fn transcribe_stream(
             offset = end;
             let expected = Duration::from_secs_f64((offset as f64) / 2.0 / (STREAM_RATE as f64));
             if let Some(delay) = expected.checked_sub(started.elapsed()) {
-                tokio::time::sleep(delay).await;
+                tokio::select! {
+                    _ = stop_rx.recv() => {
+                        server_stopped = true;
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            } else if stop_rx.try_recv().is_ok() {
+                server_stopped = true;
             }
         }
     }
 
-    let silence = vec![0u8; 2 * (STREAM_RATE as usize / 4)];
-    let _ = write
-        .send(Message::Text(
-            json!({"type": "audio.append", "audio": B64.encode(&silence)}).to_string().into(),
-        ))
-        .await;
+    if !server_stopped {
+        let silence = vec![0u8; 2 * (STREAM_RATE as usize / 4)];
+        let _ = write
+            .send(Message::Text(
+                json!({"type": "audio.append", "audio": B64.encode(&silence)}).to_string().into(),
+            ))
+            .await;
+    }
     let _ = write
         .send(Message::Text(json!({"type": "session.close"}).to_string().into()))
         .await;
@@ -416,9 +426,15 @@ async fn transcribe_stream(
     let _ = tokio::time::timeout(Duration::from_secs(60), closed_rx.notified()).await;
     let _ = write.close().await;
 
-    let (finals, segments, asset_ptr, events) = reader
-        .await
-        .map_err(|e| format!("reader task panicked: {e}"))??;
+    let reader_abort = reader.abort_handle();
+    let (finals, segments, asset_ptr, events) = match tokio::time::timeout(Duration::from_secs(2), reader).await {
+        Ok(Ok(res)) => res?,
+        Ok(Err(e)) => return Err(format!("reader task panicked: {e}")),
+        Err(_) => {
+            reader_abort.abort();
+            return Err("timed out waiting for WebSocket reader to finish".to_string());
+        }
+    };
 
     if partials {
         eprintln!();

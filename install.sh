@@ -17,6 +17,7 @@ INSTALL_EXTENSION=auto
 VERBOSE=false
 RUNTIME_MODE=auto
 ACTIVE_RUNTIME=rust
+INSTALL_RUST=false
 
 NEEDS_SHELL_RELOAD=false
 SHELL_RC_UPDATED=""
@@ -124,6 +125,7 @@ Options:
   --with-extension    Force-install the GNOME Caps Lock dictation extension
   --no-extension      Skip installing the GNOME Caps Lock dictation extension
   --python            Use Python runtime instead of building native Rust binaries
+  --install-rust      Install Rust via rustup if cargo is not present
   --force             Reinstall/reset if target directory is dirty or diverged
   --verbose           Stream full command output instead of spinner
   --no-color          Disable ANSI colors in output
@@ -154,6 +156,10 @@ while [ $# -gt 0 ]; do
             ;;
         --python)
             RUNTIME_MODE=python
+            shift
+            ;;
+        --install-rust)
+            INSTALL_RUST=true
             shift
             ;;
         --force)
@@ -402,13 +408,15 @@ setup_runtime() {
         if ! have_cmd cargo && [ -x "$HOME/.cargo/bin/cargo" ]; then
             export PATH="$HOME/.cargo/bin:$PATH"
         fi
-        if ! have_cmd cargo && have_cmd curl; then
-            info "Rust toolchain not found; installing minimal rustup toolchain..."
+        if ! have_cmd cargo && [ "$INSTALL_RUST" = true ] && have_cmd curl; then
+            info "Rust toolchain not found; installing minimal rustup toolchain (--install-rust)..."
             if run_with_spinner "Installing Rust (rustup)" sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'; then
                 [ -x "$HOME/.cargo/bin/cargo" ] && export PATH="$HOME/.cargo/bin:$PATH"
             else
                 warn "Rustup installation failed; falling back to Python runtime."
             fi
+        elif ! have_cmd cargo; then
+            info "Rust (cargo) not found; using Python runtime (pass --install-rust to install Rust)."
         fi
 
         if have_cmd cargo; then
@@ -436,17 +444,27 @@ PY
                 return 0
             fi
 
+            local build_ok=false
             if [ -f "$INSTALL_DIR/Cargo.lock" ]; then
-                run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release --locked)" \
-                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release --locked
+                if run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release --locked)" \
+                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release --locked; then
+                    build_ok=true
+                fi
             else
-                run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release)" \
-                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release
+                if run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release)" \
+                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release; then
+                    build_ok=true
+                fi
             fi
-            mkdir -p "$INSTALL_DIR/target"
-            printf '%s\n' "$src_hash" > "$stamp_file"
-            ok "Built native Rust binaries (chatgpt-stt, ptt-runner)"
-            return 0
+
+            if [ "$build_ok" = true ]; then
+                mkdir -p "$INSTALL_DIR/target"
+                printf '%s\n' "$src_hash" > "$stamp_file"
+                ok "Built native Rust binaries (chatgpt-stt, ptt-runner)"
+                return 0
+            else
+                warn "Rust build failed; falling back to Python runtime."
+            fi
         fi
     fi
 
@@ -589,7 +607,7 @@ raw = subprocess.check_output(["gsettings", "get", "org.gnome.desktop.input-sour
 if raw.startswith("@as "):
     raw = "[]"
 opts = ast.literal_eval(raw)
-cleaned = [o for o in opts if o not in ("custom:caps_f13", "caps:none")]
+cleaned = [o for o in opts if o != "custom:caps_f13"]
 if cleaned != opts:
     subprocess.check_call(["gsettings", "set", "org.gnome.desktop.input-sources", "xkb-options", str(cleaned)])
 PY
