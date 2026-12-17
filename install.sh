@@ -13,7 +13,7 @@ EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
 FORCE=false
 CHECK_ONLY=false
 UNINSTALL=false
-WITH_EXTENSION=false
+INSTALL_EXTENSION=auto
 
 NEEDS_SHELL_RELOAD=false
 SHELL_RC_UPDATED=""
@@ -110,7 +110,8 @@ Options:
   --dir <path>        Install directory (default: ~/.local/opt/chatgpt-stt)
   --bin-dir <path>    Launcher bin directory (default: ~/.local/bin)
   --branch <name>     Git branch to track (default: main)
-  --with-extension    Also install/enable the GNOME 50 Caps Lock dictation extension
+  --with-extension    Force-install the GNOME Caps Lock dictation extension
+  --no-extension      Skip installing the GNOME Caps Lock dictation extension
   --force             Reinstall/reset if target directory is dirty or diverged
   --check, --status   Verify current installation, auth, and run selftest without modifying
   --uninstall         Remove installed files, launcher, and GNOME extension (if present)
@@ -130,7 +131,11 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         --with-extension)
-            WITH_EXTENSION=true
+            INSTALL_EXTENSION=true
+            shift
+            ;;
+        --no-extension)
+            INSTALL_EXTENSION=false
             shift
             ;;
         --force)
@@ -360,8 +365,14 @@ EOF
     chmod 0755 "$launcher"
     ok "Installed launcher $launcher"
 
-    if [ "$WITH_EXTENSION" = true ] || [ -d "$EXT_DIR" ]; then
+    if [ "$INSTALL_EXTENSION" = true ]; then
         install_gnome_extension
+    elif [ "$INSTALL_EXTENSION" = auto ]; then
+        if have_cmd gnome-shell || have_cmd gnome-extensions || [ -d "$EXT_DIR" ] || [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
+            install_gnome_extension
+        else
+            info "GNOME Shell not detected; skipping Caps Lock extension (pass --with-extension to force)"
+        fi
     fi
 }
 
