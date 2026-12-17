@@ -112,9 +112,26 @@ Practical risk is rate limiting, not a ban, if usage stays human-paced. Keep
 one session at a time, don't loop, don't parallelise, don't share the token.
 Using an unofficial client is a terms-of-service grey area; no guarantee.
 
+## Languages & Components
+
+- **Rust** (`src/main.rs`, `src/ptt_runner.rs`, `Cargo.toml`) — primary native
+  `chatgpt-stt` CLI and `ptt-runner` push-to-talk runner, compiled with
+  `cargo build --release --locked`.
+- **JavaScript / GJS** (`gnome-extension/extension.js`, `gnome-extension/metadata.json`) —
+  GNOME Shell extension (`v3`) for Caps Lock (`F13` + `TRIGGER_RELEASE`)
+  hold-to-record push-to-talk, animated floating HUD pill, and clipboard paste.
+- **Bash** (`install.sh`) — one-line installer, updater, verifier, and
+  uninstaller (also configures user-local XKB Caps Lock → `F13` remapping).
+- **Python** (`chatgpt_stt.py`, `gnome-extension/ptt_runner.py`) — reference and
+  fallback runtime (used when `--python` is passed or `cargo` is unavailable).
+
 ## Files
 
-- `chatgpt_stt.py` — CLI and importable module (`transcribe(path, mode=...)`).
+- `src/main.rs` — Rust CLI (`chatgpt-stt`).
+- `src/ptt_runner.rs` — Rust push-to-talk runner (`ptt-runner`).
+- `gnome-extension/` — GNOME 50 Caps Lock push-to-talk extension (`v3`).
+- `install.sh` — one-line installer/updater/uninstaller.
+- `chatgpt_stt.py` — Python CLI and importable module (`transcribe(path, mode=...)`).
 - `captures/replay-headers.txt` — sanitized live captures of both requests.
 
 ## Notes
