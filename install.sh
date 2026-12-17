@@ -15,6 +15,8 @@ CHECK_ONLY=false
 UNINSTALL=false
 INSTALL_EXTENSION=auto
 VERBOSE=false
+RUNTIME_MODE=auto
+ACTIVE_RUNTIME=rust
 
 NEEDS_SHELL_RELOAD=false
 SHELL_RC_UPDATED=""
@@ -121,6 +123,7 @@ Options:
   --branch <name>     Git branch to track (default: main)
   --with-extension    Force-install the GNOME Caps Lock dictation extension
   --no-extension      Skip installing the GNOME Caps Lock dictation extension
+  --python            Use Python runtime instead of building native Rust binaries
   --force             Reinstall/reset if target directory is dirty or diverged
   --verbose           Stream full command output instead of spinner
   --no-color          Disable ANSI colors in output
@@ -147,6 +150,10 @@ while [ $# -gt 0 ]; do
             ;;
         --no-extension)
             INSTALL_EXTENSION=false
+            shift
+            ;;
+        --python)
+            RUNTIME_MODE=python
             shift
             ;;
         --force)
@@ -390,7 +397,60 @@ sync_repo() {
     fi
 }
 
-setup_venv() {
+setup_runtime() {
+    if [ "$RUNTIME_MODE" != "python" ] && [ -f "$INSTALL_DIR/Cargo.toml" ]; then
+        if ! have_cmd cargo && [ -x "$HOME/.cargo/bin/cargo" ]; then
+            export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        if ! have_cmd cargo && have_cmd curl; then
+            info "Rust toolchain not found; installing minimal rustup toolchain..."
+            if run_with_spinner "Installing Rust (rustup)" sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'; then
+                [ -x "$HOME/.cargo/bin/cargo" ] && export PATH="$HOME/.cargo/bin:$PATH"
+            else
+                warn "Rustup installation failed; falling back to Python runtime."
+            fi
+        fi
+
+        if have_cmd cargo; then
+            ACTIVE_RUNTIME=rust
+            step "3/5" "Building native Rust binaries"
+            local stamp_file="$INSTALL_DIR/target/.rust-build.sha256"
+            local src_hash
+            src_hash="$(python3 -B - "$INSTALL_DIR" <<'PY'
+import hashlib, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+h = hashlib.sha256()
+for rel in ("Cargo.toml", "Cargo.lock", "src/main.rs", "src/ptt_runner.rs"):
+    p = root / rel
+    if p.exists():
+        h.update(rel.encode())
+        h.update(p.read_bytes())
+print(h.hexdigest())
+PY
+)"
+            local stt_bin="$INSTALL_DIR/target/release/chatgpt-stt"
+            local ptt_bin="$INSTALL_DIR/target/release/ptt-runner"
+            if [ "$FORCE" = false ] && [ -x "$stt_bin" ] && [ -x "$ptt_bin" ] && [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$src_hash" ]; then
+                ok "Native Rust binaries already up to date"
+                return 0
+            fi
+
+            if [ -f "$INSTALL_DIR/Cargo.lock" ]; then
+                run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release --locked)" \
+                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release --locked
+            else
+                run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release)" \
+                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release
+            fi
+            mkdir -p "$INSTALL_DIR/target"
+            printf '%s\n' "$src_hash" > "$stamp_file"
+            ok "Built native Rust binaries (chatgpt-stt, ptt-runner)"
+            return 0
+        fi
+    fi
+
+    ACTIVE_RUNTIME=python
     step "3/5" "Setting up Python environment"
     local venv_dir="$INSTALL_DIR/.venv"
     local req_file="$INSTALL_DIR/requirements.txt"
@@ -428,12 +488,19 @@ install_launcher() {
     step "4/5" "Installing CLI launcher"
     mkdir -p "$BIN_DIR"
     local launcher="$BIN_DIR/chatgpt-stt"
-    cat > "$launcher" <<EOF
+    if [ "$ACTIVE_RUNTIME" = "rust" ]; then
+        cat > "$launcher" <<EOF
+#!/usr/bin/env sh
+exec "$INSTALL_DIR/target/release/chatgpt-stt" "\$@"
+EOF
+    else
+        cat > "$launcher" <<EOF
 #!/usr/bin/env sh
 exec "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/chatgpt_stt.py" "\$@"
 EOF
+    fi
     chmod 0755 "$launcher"
-    ok "Installed launcher $launcher"
+    ok "Installed launcher $launcher ($ACTIVE_RUNTIME)"
 
     if [ "$INSTALL_EXTENSION" = true ]; then
         install_gnome_extension
@@ -546,7 +613,14 @@ install_gnome_extension() {
     mkdir -p "$EXT_DIR"
     cp "$src_ext/extension.js" "$src_ext/metadata.json" "$EXT_DIR/"
 
-    python3 -B - "$EXT_DIR/config.json" "$INSTALL_DIR/gnome-extension/ptt_runner.py" <<'PY'
+    local runner_path
+    if [ "$ACTIVE_RUNTIME" = "rust" ]; then
+        runner_path="$INSTALL_DIR/target/release/ptt-runner"
+    else
+        runner_path="$INSTALL_DIR/gnome-extension/ptt_runner.py"
+    fi
+
+    python3 -B - "$EXT_DIR/config.json" "$runner_path" <<'PY'
 import json, sys
 from pathlib import Path
 Path(sys.argv[1]).write_text(json.dumps({"runner": sys.argv[2]}, indent=2) + "\n")
@@ -666,10 +740,22 @@ verify_install() {
     step "5/5" "Verifying installation & runtime readiness"
     export PYTHONDONTWRITEBYTECODE=1
     local launcher="$BIN_DIR/chatgpt-stt"
-    local venv_py="$INSTALL_DIR/.venv/bin/python"
 
     [ -x "$launcher" ] || die "Launcher missing or not executable: $launcher"
-    [ -x "$venv_py" ] || die "Virtualenv Python missing: $venv_py"
+
+    if [ "$ACTIVE_RUNTIME" = "rust" ] && [ -x "$INSTALL_DIR/target/release/chatgpt-stt" ]; then
+        ok "Native Rust binaries verified ($INSTALL_DIR/target/release/chatgpt-stt, ptt-runner)"
+    else
+        local venv_py="$INSTALL_DIR/.venv/bin/python"
+        [ -x "$venv_py" ] || die "Virtualenv Python missing: $venv_py"
+        "$venv_py" -B -c '
+import websockets
+from websockets.asyncio.client import CONNECTING, ClientConnection
+from websockets.datastructures import Headers
+import curl_cffi.requests
+' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
+        ok "Python dependencies verified (websockets, curl_cffi)"
+    fi
 
     local st_out
     st_out="$(PYTHONDONTWRITEBYTECODE=1 "$launcher" --selftest)" || die "chatgpt-stt --selftest failed"
@@ -679,28 +765,26 @@ verify_install() {
     PYTHONDONTWRITEBYTECODE=1 "$launcher" --help >/dev/null || die "chatgpt-stt --help failed"
     ok "chatgpt-stt --help passed"
 
-    "$venv_py" -B -c '
-import websockets
-from websockets.asyncio.client import CONNECTING, ClientConnection
-from websockets.datastructures import Headers
-import curl_cffi.requests
-' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
-    ok "Python dependencies verified (websockets, curl_cffi)"
-
     if [ "$INSTALL_EXTENSION" != false ] && [ -d "$EXT_DIR" ]; then
         [ -f "$EXT_DIR/extension.js" ] || die "Missing $EXT_DIR/extension.js"
         [ -f "$EXT_DIR/metadata.json" ] || die "Missing $EXT_DIR/metadata.json"
         [ -f "$EXT_DIR/config.json" ] || die "Missing $EXT_DIR/config.json"
-        [ -f "$INSTALL_DIR/gnome-extension/ptt_runner.py" ] || die "Missing $INSTALL_DIR/gnome-extension/ptt_runner.py"
         [ -f "$HOME/.config/xkb/symbols/chatgpt_stt" ] || die "Missing ~/.config/xkb/symbols/chatgpt_stt"
         [ -f "$HOME/.config/xkb/rules/evdev" ] || die "Missing ~/.config/xkb/rules/evdev"
-        python3 -B -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$INSTALL_DIR/gnome-extension/ptt_runner.py" || die "ptt_runner.py syntax check failed"
+        local expected_runner
+        if [ -x "$INSTALL_DIR/target/release/ptt-runner" ] && [ "$ACTIVE_RUNTIME" = "rust" ]; then
+            expected_runner="$INSTALL_DIR/target/release/ptt-runner"
+        else
+            expected_runner="$INSTALL_DIR/gnome-extension/ptt_runner.py"
+            python3 -B -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$expected_runner" || die "ptt_runner.py syntax check failed"
+        fi
+        [ -x "$expected_runner" ] || die "Runner missing or not executable: $expected_runner"
         python3 -B -c "import json, sys; json.loads(open(sys.argv[1]).read())" "$EXT_DIR/metadata.json" || die "Invalid extension metadata.json"
-        python3 -B -c "import json, sys; cfg = json.loads(open(sys.argv[1]).read()); assert cfg.get('runner') == sys.argv[2]" "$EXT_DIR/config.json" "$INSTALL_DIR/gnome-extension/ptt_runner.py" || die "Invalid extension config.json"
+        python3 -B -c "import json, sys; cfg = json.loads(open(sys.argv[1]).read()); assert cfg.get('runner') == sys.argv[2]" "$EXT_DIR/config.json" "$expected_runner" || die "Invalid extension config.json"
         if have_cmd node; then
             node --check "$EXT_DIR/extension.js" >/dev/null 2>&1 || die "extension.js syntax check failed"
         fi
-        ok "Extension files & XKB F13 mapping verified ($EXT_UUID)"
+        ok "Extension files & XKB F13 mapping verified ($EXT_UUID -> $(basename "$expected_runner"))"
 
         if have_cmd gnome-extensions; then
             local ext_state
@@ -819,13 +903,18 @@ main() {
         else
             ok "Installed at $INSTALL_DIR"
         fi
+        if [ -x "$INSTALL_DIR/target/release/chatgpt-stt" ] && [ "$RUNTIME_MODE" != "python" ]; then
+            ACTIVE_RUNTIME=rust
+        else
+            ACTIVE_RUNTIME=python
+        fi
         verify_install
         print_summary
         exit 0
     fi
 
     sync_repo
-    setup_venv
+    setup_runtime
     install_launcher
     verify_install
     print_summary

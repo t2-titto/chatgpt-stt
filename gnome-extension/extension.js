@@ -123,9 +123,10 @@ export default class ChatGPTSttExtension extends Extension {
 
         this._focusedWindow = global.display.get_focus_window();
         const runner = this._resolveRunnerPath();
+        const argv = runner.endsWith('.py') ? ['/usr/bin/python3', runner] : [runner];
         try {
             this._proc = Gio.Subprocess.new(
-                ['/usr/bin/python3', runner],
+                argv,
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
             );
         } catch (error) {
