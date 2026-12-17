@@ -14,6 +14,7 @@ FORCE=false
 CHECK_ONLY=false
 UNINSTALL=false
 INSTALL_EXTENSION=auto
+VERBOSE=false
 
 NEEDS_SHELL_RELOAD=false
 SHELL_RC_UPDATED=""
@@ -64,6 +65,12 @@ run_with_spinner() {
     local log_file
     log_file="$(mktemp "${TMPDIR:-/tmp}/chatgpt-stt-install.XXXXXX")"
 
+    if [ "$VERBOSE" = true ]; then
+        info "$label..."
+        "$@"
+        return $?
+    fi
+
     if [ "$IS_TTY" = true ]; then
         "$@" >"$log_file" 2>&1 &
         local pid=$!
@@ -113,6 +120,8 @@ Options:
   --with-extension    Force-install the GNOME Caps Lock dictation extension
   --no-extension      Skip installing the GNOME Caps Lock dictation extension
   --force             Reinstall/reset if target directory is dirty or diverged
+  --verbose           Stream full command output instead of spinner
+  --no-color          Disable ANSI colors in output
   --check, --status   Verify current installation, auth, and run selftest without modifying
   --uninstall         Remove installed files, launcher, and GNOME extension (if present)
   -h, --help          Show this help message
@@ -140,6 +149,16 @@ while [ $# -gt 0 ]; do
             ;;
         --force)
             FORCE=true
+            shift
+            ;;
+        --verbose)
+            VERBOSE=true
+            shift
+            ;;
+        --no-color)
+            NO_COLOR=1
+            IS_TTY=false
+            C_RESET="" C_BOLD="" C_DIM="" C_GREEN="" C_YELLOW="" C_RED="" C_CYAN="" C_BLUE=""
             shift
             ;;
         --check|--status)
@@ -198,6 +217,19 @@ do_uninstall() {
         if have_cmd gnome-extensions; then
             gnome-extensions disable "$EXT_UUID" >/dev/null 2>&1 || true
         fi
+        if have_cmd gsettings; then
+            python3 - "$EXT_UUID" <<'PY' >/dev/null 2>&1 || true
+import ast, subprocess, sys
+uuid = sys.argv[1]
+raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
+if raw.startswith("@as "):
+    raw = "[]"
+exts = ast.literal_eval(raw)
+if uuid in exts:
+    exts = [e for e in exts if e != uuid]
+    subprocess.check_call(["gsettings", "set", "org.gnome.shell", "enabled-extensions", str(exts)])
+PY
+        fi
         rm -rf "$EXT_DIR"
         ok "Removed GNOME extension $EXT_DIR"
         removed=true
@@ -207,9 +239,40 @@ do_uninstall() {
         ok "Removed install directory $INSTALL_DIR"
         removed=true
     fi
+
+    local rc
+    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+        if [ -f "$rc" ] && grep -Fq "# Added by chatgpt-stt installer" "$rc" 2>/dev/null; then
+            python3 - "$rc" "$BIN_DIR" <<'PY' >/dev/null 2>&1 || true
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+bin_dir = sys.argv[2]
+lines = p.read_text().splitlines(keepends=True)
+out = []
+skip_next = False
+for line in lines:
+    if skip_next:
+        skip_next = False
+        if bin_dir in line:
+            continue
+    if line.strip() == "# Added by chatgpt-stt installer":
+        skip_next = True
+        continue
+    out.append(line)
+p.write_text("".join(out))
+PY
+            ok "Cleaned PATH entry from $rc"
+        fi
+    done
+
     if [ "$removed" = false ]; then
         info "chatgpt-stt is not installed at $INSTALL_DIR or $BIN_DIR/chatgpt-stt"
     else
+        [ ! -e "$BIN_DIR/chatgpt-stt" ] || die "Verification failed: $BIN_DIR/chatgpt-stt still exists"
+        [ ! -e "$INSTALL_DIR" ] || die "Verification failed: $INSTALL_DIR still exists"
+        [ ! -e "$EXT_DIR" ] || die "Verification failed: $EXT_DIR still exists"
+        ok "Verified all installed files removed"
         ok "chatgpt-stt uninstalled cleanly."
     fi
 }
@@ -501,6 +564,18 @@ from websockets.datastructures import Headers
 import curl_cffi.requests
 ' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
     ok "Python dependencies verified (websockets, curl_cffi)"
+
+    if [ -d "$EXT_DIR" ]; then
+        [ -f "$EXT_DIR/extension.js" ] || die "Missing $EXT_DIR/extension.js"
+        [ -f "$EXT_DIR/metadata.json" ] || die "Missing $EXT_DIR/metadata.json"
+        [ -f "$INSTALL_DIR/ptt_runner.py" ] || die "Missing $INSTALL_DIR/ptt_runner.py"
+        python3 -m py_compile "$INSTALL_DIR/ptt_runner.py" || die "ptt_runner.py syntax check failed"
+        python3 -c "import json, sys; json.loads(open(sys.argv[1]).read())" "$EXT_DIR/metadata.json" || die "Invalid extension metadata.json"
+        if have_cmd node; then
+            node --check "$EXT_DIR/extension.js" >/dev/null 2>&1 || die "extension.js syntax check failed"
+        fi
+        ok "GNOME Caps Lock extension verified ($EXT_UUID)"
+    fi
 
     case ":$PATH:" in
         *":$BIN_DIR:"*)
