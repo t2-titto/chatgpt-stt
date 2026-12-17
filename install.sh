@@ -443,8 +443,8 @@ install_gnome_extension() {
     local src_ext="$INSTALL_DIR/gnome-extension"
     [ -d "$src_ext" ] || { warn "gnome-extension/ not found in $INSTALL_DIR; skipping extension install."; return 0; }
 
-    cp "$src_ext/ptt_runner.py" "$INSTALL_DIR/ptt_runner.py"
-    chmod 0755 "$INSTALL_DIR/ptt_runner.py"
+    rm -f "$INSTALL_DIR/ptt_runner.py"
+    chmod 0755 "$src_ext/ptt_runner.py"
 
     mkdir -p "$EXT_DIR"
     cp "$src_ext/extension.js" "$src_ext/metadata.json" "$EXT_DIR/"
@@ -565,11 +565,11 @@ import curl_cffi.requests
 ' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
     ok "Python dependencies verified (websockets, curl_cffi)"
 
-    if [ -d "$EXT_DIR" ]; then
+    if [ "$INSTALL_EXTENSION" != false ] && [ -d "$EXT_DIR" ]; then
         [ -f "$EXT_DIR/extension.js" ] || die "Missing $EXT_DIR/extension.js"
         [ -f "$EXT_DIR/metadata.json" ] || die "Missing $EXT_DIR/metadata.json"
-        [ -f "$INSTALL_DIR/ptt_runner.py" ] || die "Missing $INSTALL_DIR/ptt_runner.py"
-        python3 -m py_compile "$INSTALL_DIR/ptt_runner.py" || die "ptt_runner.py syntax check failed"
+        [ -f "$INSTALL_DIR/gnome-extension/ptt_runner.py" ] || die "Missing $INSTALL_DIR/gnome-extension/ptt_runner.py"
+        python3 -m py_compile "$INSTALL_DIR/gnome-extension/ptt_runner.py" || die "ptt_runner.py syntax check failed"
         python3 -c "import json, sys; json.loads(open(sys.argv[1]).read())" "$EXT_DIR/metadata.json" || die "Invalid extension metadata.json"
         if have_cmd node; then
             node --check "$EXT_DIR/extension.js" >/dev/null 2>&1 || die "extension.js syntax check failed"

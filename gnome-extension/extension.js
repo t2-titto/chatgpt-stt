@@ -93,7 +93,7 @@ export default class ChatGPTSttExtension extends Extension {
 
         this._focusedWindow = global.display.get_focus_window();
         const runner = GLib.build_filenamev([
-            GLib.get_home_dir(), '.local', 'opt', 'chatgpt-stt', 'ptt_runner.py',
+            GLib.get_home_dir(), '.local', 'opt', 'chatgpt-stt', 'gnome-extension', 'ptt_runner.py',
         ]);
         try {
             this._proc = Gio.Subprocess.new(
