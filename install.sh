@@ -444,7 +444,6 @@ install_gnome_extension() {
     [ -d "$src_ext" ] || { warn "gnome-extension/ not found in $INSTALL_DIR; skipping extension install."; return 0; }
 
     rm -f "$INSTALL_DIR/ptt_runner.py"
-    chmod 0755 "$src_ext/ptt_runner.py"
 
     mkdir -p "$EXT_DIR"
     cp "$src_ext/extension.js" "$src_ext/metadata.json" "$EXT_DIR/"
