@@ -541,6 +541,7 @@ install_xkb_caps_f13() {
 partial modifier_keys
 xkb_symbols "caps_f13" {
     replace key <CAPS> { [ F13 ] };
+    modifier_map none { <CAPS> };
 };
 EOF
 
@@ -808,7 +809,11 @@ import curl_cffi.requests
             local ext_state
             ext_state="$(gnome-extensions info "$EXT_UUID" 2>/dev/null | awk -F': ' '/^ *State:/{print $2; exit}' || true)"
             if [ "$ext_state" = "ACTIVE" ] || [ "$ext_state" = "ENABLED" ]; then
-                ok "GNOME extension runtime state: $ext_state"
+                if have_cmd journalctl && journalctl --user -n 50 --no-pager 2>/dev/null | grep -E "ChatGPT STT.*(Failed to register|TRIGGER_RELEASE is undefined)" >/dev/null 2>&1; then
+                    warn "GNOME extension is $ext_state, but recent logs show F13 accelerator registration failed; check journalctl --user -n 50"
+                else
+                    ok "GNOME extension runtime state: $ext_state"
+                fi
             else
                 NEEDS_LOGOUT=true
                 warn "GNOME extension runtime state: ${ext_state:-not loaded in current session} (log out/in to activate)"

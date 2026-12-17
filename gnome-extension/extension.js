@@ -182,24 +182,25 @@ export default class ChatGPTSttExtension extends Extension {
         }
 
         Main.notify('ChatGPT STT', 'Recording… release Caps Lock to transcribe.');
-        this._proc.communicate_utf8_async(null, null, (proc, result) => {
+        const spawnedProc = this._proc;
+        spawnedProc.communicate_utf8_async(null, null, (proc, result) => {
             let stdout = '';
             let stderr = '';
             try {
                 const [ok, out, err] = proc.communicate_utf8_finish(result);
+                if (this._disabled || this._proc !== proc)
+                    return;
                 if (!ok)
                     throw new Error('Unable to read the transcription result.');
                 stdout = out ?? '';
                 stderr = err ?? '';
             } catch (error) {
-                if (!this._disabled)
+                if (!this._disabled && this._proc === proc)
                     this._finishWithError(error.message);
                 return;
             }
             this._proc = null;
             this._stopping = false;
-            if (this._disabled)
-                return;
             this._handleResult(stdout, stderr);
         });
     }
@@ -211,24 +212,25 @@ export default class ChatGPTSttExtension extends Extension {
         this._stopping = true;
         Main.notify('ChatGPT STT', 'Transcribing…');
 
+        const targetProc = this._proc;
         const elapsedUs = GLib.get_monotonic_time() - this._pressStartedAt;
         const remainingMs = Math.max(0, Math.ceil((MIN_HOLD_US - elapsedUs) / 1000));
         if (remainingMs > 0) {
             this._releaseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, remainingMs, () => {
                 this._releaseTimerId = 0;
-                this._sendStopSignal();
+                this._sendStopSignal(targetProc);
                 return GLib.SOURCE_REMOVE;
             });
             return;
         }
-        this._sendStopSignal();
+        this._sendStopSignal(targetProc);
     }
 
-    _sendStopSignal() {
-        if (this._disabled || !this._proc)
+    _sendStopSignal(targetProc) {
+        if (this._disabled || !targetProc || this._proc !== targetProc)
             return;
         try {
-            this._proc.send_signal(SIGUSR1);
+            targetProc.send_signal(SIGUSR1);
         } catch (error) {
             logError(error, 'ChatGPT STT: stopping microphone');
             this._finishWithError('Could not stop microphone capture.');
