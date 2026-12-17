@@ -19,6 +19,8 @@ VERBOSE=false
 NEEDS_SHELL_RELOAD=false
 SHELL_RC_UPDATED=""
 NEEDS_LOGOUT=false
+EXT_CACHED_OLD=false
+AUTH_OK=true
 INSTALL_ACTION=""
 INSTALLED_SHA=""
 
@@ -235,10 +237,15 @@ PY
         removed=true
     fi
     if [ -d "$INSTALL_DIR" ]; then
+        if [ -z "$INSTALL_DIR" ] || [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$HOME" ] || [ ! -f "$INSTALL_DIR/chatgpt_stt.py" ]; then
+            die "Refusing to remove $INSTALL_DIR: does not look like a chatgpt-stt installation (missing chatgpt_stt.py)."
+        fi
         rm -rf "$INSTALL_DIR"
         ok "Removed install directory $INSTALL_DIR"
         removed=true
     fi
+
+    remove_xkb_caps_f13
 
     local rc
     for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
@@ -439,23 +446,137 @@ EOF
     fi
 }
 
+install_xkb_caps_f13() {
+    local xkb_dir="$HOME/.config/xkb"
+    local sym_dir="$xkb_dir/symbols"
+    local rules_dir="$xkb_dir/rules"
+    mkdir -p "$sym_dir" "$rules_dir"
+
+    cat > "$sym_dir/chatgpt_stt" <<'EOF'
+partial modifier_keys
+xkb_symbols "caps_f13" {
+    replace key <CAPS> { [ F13 ] };
+};
+EOF
+
+    python3 -B - "$rules_dir/evdev" <<'PY'
+import sys
+from pathlib import Path
+
+evdev_path = Path(sys.argv[1])
+begin = "// BEGIN chatgpt-stt caps_f13"
+end = "// END chatgpt-stt caps_f13"
+block = f"{begin}\n! option = symbols\n  custom:caps_f13 = +chatgpt_stt(caps_f13)\n{end}\n"
+
+if evdev_path.exists():
+    text = evdev_path.read_text()
+    if begin in text and end in text:
+        pre = text.split(begin, 1)[0]
+        post = text.split(end, 1)[1].lstrip("\n")
+        new_text = pre + block + post
+    else:
+        new_text = block + "\n" + text
+        if "! include %S/evdev" not in new_text:
+            new_text = new_text.rstrip("\n") + "\n\n! include %S/evdev\n"
+else:
+    new_text = block + "\n! include %S/evdev\n"
+
+evdev_path.write_text(new_text)
+PY
+    ok "Configured user-local XKB Caps Lock -> F13 mapping in $xkb_dir"
+}
+
+remove_xkb_caps_f13() {
+    local xkb_dir="$HOME/.config/xkb"
+    local sym_file="$xkb_dir/symbols/chatgpt_stt"
+    local evdev_file="$xkb_dir/rules/evdev"
+
+    if [ -f "$sym_file" ]; then
+        rm -f "$sym_file"
+        ok "Removed XKB symbol file $sym_file"
+    fi
+    if [ -f "$evdev_file" ]; then
+        python3 -B - "$evdev_file" <<'PY'
+import sys
+from pathlib import Path
+
+evdev_path = Path(sys.argv[1])
+begin = "// BEGIN chatgpt-stt caps_f13"
+end = "// END chatgpt-stt caps_f13"
+text = evdev_path.read_text()
+if begin in text and end in text:
+    pre = text.split(begin, 1)[0]
+    post = text.split(end, 1)[1].lstrip("\n")
+    remaining = (pre + post).strip()
+    if not remaining or remaining == "! include %S/evdev":
+        evdev_path.unlink()
+    else:
+        evdev_path.write_text(remaining + "\n")
+PY
+        ok "Cleaned XKB rules in $xkb_dir/rules"
+    fi
+    if have_cmd gsettings; then
+        python3 -B - <<'PY' >/dev/null 2>&1 || true
+import ast, subprocess
+raw = subprocess.check_output(["gsettings", "get", "org.gnome.desktop.input-sources", "xkb-options"], text=True).strip()
+if raw.startswith("@as "):
+    raw = "[]"
+opts = ast.literal_eval(raw)
+cleaned = [o for o in opts if o not in ("custom:caps_f13", "caps:none")]
+if cleaned != opts:
+    subprocess.check_call(["gsettings", "set", "org.gnome.desktop.input-sources", "xkb-options", str(cleaned)])
+PY
+        ok "Restored GNOME xkb-options"
+    fi
+}
+
 install_gnome_extension() {
     local src_ext="$INSTALL_DIR/gnome-extension"
     [ -d "$src_ext" ] || { warn "gnome-extension/ not found in $INSTALL_DIR; skipping extension install."; return 0; }
 
+    install_xkb_caps_f13
     rm -f "$INSTALL_DIR/ptt_runner.py"
+
+    local changed=false
+    if [ ! -f "$EXT_DIR/extension.js" ] || ! cmp -s "$src_ext/extension.js" "$EXT_DIR/extension.js" || \
+       [ ! -f "$EXT_DIR/metadata.json" ] || ! cmp -s "$src_ext/metadata.json" "$EXT_DIR/metadata.json"; then
+        changed=true
+    fi
 
     mkdir -p "$EXT_DIR"
     cp "$src_ext/extension.js" "$src_ext/metadata.json" "$EXT_DIR/"
-    ok "Installed GNOME Caps Lock extension to $EXT_DIR"
+
+    python3 -B - "$EXT_DIR/config.json" "$INSTALL_DIR/gnome-extension/ptt_runner.py" <<'PY'
+import json, sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({"runner": sys.argv[2]}, indent=2) + "\n")
+PY
+    ok "Installed GNOME Caps Lock (F13 push-to-talk) extension to $EXT_DIR"
+
+    if [ "$changed" = true ] && pgrep -x gnome-shell >/dev/null 2>&1; then
+        EXT_CACHED_OLD=true
+        NEEDS_LOGOUT=true
+        warn "GNOME Shell is running and may still cache the previous extension until you log out and log back in."
+    fi
 
     if have_cmd gnome-extensions && gnome-extensions list --user 2>/dev/null | grep -qx "$EXT_UUID"; then
-        gnome-extensions enable "$EXT_UUID" >/dev/null 2>&1 || true
-        ok "Enabled GNOME extension $EXT_UUID"
+        if gnome-extensions enable "$EXT_UUID" >/dev/null 2>&1; then
+            local ext_state
+            ext_state="$(gnome-extensions info "$EXT_UUID" 2>/dev/null | awk -F': ' '/^ *State:/{print $2; exit}' || true)"
+            if [ "$ext_state" = "ACTIVE" ] || [ "$ext_state" = "ENABLED" ]; then
+                ok "Enabled GNOME extension $EXT_UUID (State: $ext_state)"
+            else
+                NEEDS_LOGOUT=true
+                warn "GNOME extension $EXT_UUID is not active yet (State: ${ext_state:-unknown}); log out and log back in to activate."
+            fi
+        else
+            NEEDS_LOGOUT=true
+            warn "gnome-extensions enable $EXT_UUID failed; log out and log back in to activate."
+        fi
     else
         NEEDS_LOGOUT=true
         if have_cmd gsettings; then
-            python3 - "$EXT_UUID" <<'PY' >/dev/null 2>&1 || true
+            python3 -B - "$EXT_UUID" <<'PY' >/dev/null 2>&1 || true
 import ast, subprocess, sys
 uuid = sys.argv[1]
 raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
@@ -479,6 +600,7 @@ check_auth_and_chatgpt() {
 
     local auth_file="$HOME/.codex/auth.json"
     if [ ! -f "$auth_file" ]; then
+        AUTH_OK=false
         warn "Auth: ~/.codex/auth.json not found"
         if have_cmd codex; then
             info "  Run 'codex login' (or sign in via the ChatGPT desktop app) to create it."
@@ -489,7 +611,7 @@ check_auth_and_chatgpt() {
     fi
 
     local auth_report
-    auth_report="$(python3 - "$auth_file" <<'PY'
+    auth_report="$(python3 -B - "$auth_file" <<'PY'
 import base64, json, os, stat, sys, time
 from pathlib import Path
 
@@ -529,8 +651,8 @@ PY
 )"
     case "$auth_report" in
         OK:*)  ok "${auth_report#OK:}" ;;
-        ERR:*) warn "${auth_report#ERR:}" ;;
-        *)     warn "$auth_report" ;;
+        ERR:*) AUTH_OK=false; warn "${auth_report#ERR:}" ;;
+        *)     AUTH_OK=false; warn "$auth_report" ;;
     esac
 
     if have_cmd codex; then
@@ -542,6 +664,7 @@ PY
 
 verify_install() {
     step "5/5" "Verifying installation & runtime readiness"
+    export PYTHONDONTWRITEBYTECODE=1
     local launcher="$BIN_DIR/chatgpt-stt"
     local venv_py="$INSTALL_DIR/.venv/bin/python"
 
@@ -549,14 +672,14 @@ verify_install() {
     [ -x "$venv_py" ] || die "Virtualenv Python missing: $venv_py"
 
     local st_out
-    st_out="$("$launcher" --selftest)" || die "chatgpt-stt --selftest failed"
+    st_out="$(PYTHONDONTWRITEBYTECODE=1 "$launcher" --selftest)" || die "chatgpt-stt --selftest failed"
     [ "$st_out" = "selftest ok" ] || die "Unexpected selftest output: $st_out"
     ok "chatgpt-stt --selftest passed"
 
-    "$launcher" --help >/dev/null || die "chatgpt-stt --help failed"
+    PYTHONDONTWRITEBYTECODE=1 "$launcher" --help >/dev/null || die "chatgpt-stt --help failed"
     ok "chatgpt-stt --help passed"
 
-    "$venv_py" -c '
+    "$venv_py" -B -c '
 import websockets
 from websockets.asyncio.client import CONNECTING, ClientConnection
 from websockets.datastructures import Headers
@@ -567,13 +690,37 @@ import curl_cffi.requests
     if [ "$INSTALL_EXTENSION" != false ] && [ -d "$EXT_DIR" ]; then
         [ -f "$EXT_DIR/extension.js" ] || die "Missing $EXT_DIR/extension.js"
         [ -f "$EXT_DIR/metadata.json" ] || die "Missing $EXT_DIR/metadata.json"
+        [ -f "$EXT_DIR/config.json" ] || die "Missing $EXT_DIR/config.json"
         [ -f "$INSTALL_DIR/gnome-extension/ptt_runner.py" ] || die "Missing $INSTALL_DIR/gnome-extension/ptt_runner.py"
-        python3 -m py_compile "$INSTALL_DIR/gnome-extension/ptt_runner.py" || die "ptt_runner.py syntax check failed"
-        python3 -c "import json, sys; json.loads(open(sys.argv[1]).read())" "$EXT_DIR/metadata.json" || die "Invalid extension metadata.json"
+        [ -f "$HOME/.config/xkb/symbols/chatgpt_stt" ] || die "Missing ~/.config/xkb/symbols/chatgpt_stt"
+        [ -f "$HOME/.config/xkb/rules/evdev" ] || die "Missing ~/.config/xkb/rules/evdev"
+        python3 -B -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$INSTALL_DIR/gnome-extension/ptt_runner.py" || die "ptt_runner.py syntax check failed"
+        python3 -B -c "import json, sys; json.loads(open(sys.argv[1]).read())" "$EXT_DIR/metadata.json" || die "Invalid extension metadata.json"
+        python3 -B -c "import json, sys; cfg = json.loads(open(sys.argv[1]).read()); assert cfg.get('runner') == sys.argv[2]" "$EXT_DIR/config.json" "$INSTALL_DIR/gnome-extension/ptt_runner.py" || die "Invalid extension config.json"
         if have_cmd node; then
             node --check "$EXT_DIR/extension.js" >/dev/null 2>&1 || die "extension.js syntax check failed"
         fi
-        ok "GNOME Caps Lock extension verified ($EXT_UUID)"
+        ok "Extension files & XKB F13 mapping verified ($EXT_UUID)"
+
+        if have_cmd gnome-extensions; then
+            local ext_state
+            ext_state="$(gnome-extensions info "$EXT_UUID" 2>/dev/null | awk -F': ' '/^ *State:/{print $2; exit}' || true)"
+            if [ "$ext_state" = "ACTIVE" ] || [ "$ext_state" = "ENABLED" ]; then
+                ok "GNOME extension runtime state: $ext_state"
+            else
+                NEEDS_LOGOUT=true
+                warn "GNOME extension runtime state: ${ext_state:-not loaded in current session} (log out/in to activate)"
+            fi
+        fi
+        if have_cmd gsettings; then
+            local xkb_opts
+            xkb_opts="$(gsettings get org.gnome.desktop.input-sources xkb-options 2>/dev/null || true)"
+            if [[ "$xkb_opts" == *"custom:caps_f13"* ]]; then
+                ok "GNOME xkb-options includes custom:caps_f13"
+            else
+                info "GNOME xkb-options will apply custom:caps_f13 when the extension activates"
+            fi
+        fi
     fi
 
     case ":$PATH:" in
@@ -621,15 +768,24 @@ import curl_cffi.requests
 }
 
 print_summary() {
-    printf '\n%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_GREEN" "$C_RESET"
-    printf '%s│%s  %schatgpt-stt is ready%s                                    %s│%s\n' "$C_GREEN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_GREEN" "$C_RESET"
-    printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_GREEN" "$C_RESET"
+    if [ "$AUTH_OK" = true ]; then
+        printf '\n%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_GREEN" "$C_RESET"
+        printf '%s│%s  %schatgpt-stt is ready%s                                    %s│%s\n' "$C_GREEN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_GREEN" "$C_RESET"
+        printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_GREEN" "$C_RESET"
+    else
+        printf '\n%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_YELLOW" "$C_RESET"
+        printf '%s│%s  %schatgpt-stt installed (authentication required)%s         %s│%s\n' "$C_YELLOW" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_YELLOW" "$C_RESET"
+        printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_YELLOW" "$C_RESET"
+    fi
     [ -n "$INSTALLED_SHA" ] && printf '  Commit:   %s\n' "$INSTALLED_SHA"
     printf '  Install:  %s\n' "$INSTALL_DIR"
     printf '  Command:  %s\n' "$BIN_DIR/chatgpt-stt"
 
-    if [ "$NEEDS_LOGOUT" = true ] || [ "$NEEDS_SHELL_RELOAD" = true ]; then
+    if [ "$AUTH_OK" = false ] || [ "$NEEDS_LOGOUT" = true ] || [ "$NEEDS_SHELL_RELOAD" = true ]; then
         printf '\n%sNext steps:%s\n' "$C_BOLD" "$C_RESET"
+        if [ "$AUTH_OK" = false ]; then
+            printf '  • Sign in with the ChatGPT/Codex desktop app or run `codex login` to refresh ~/.codex/auth.json.\n'
+        fi
         if [ "$NEEDS_SHELL_RELOAD" = true ]; then
             if [ -n "$SHELL_RC_UPDATED" ]; then
                 printf '  • Reload your shell:  source %s\n' "$SHELL_RC_UPDATED"

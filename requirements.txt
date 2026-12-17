@@ -1,2 +1,2 @@
-websockets>=13.0
-curl_cffi>=0.7.0
+websockets>=13.0,<17.0
+curl_cffi>=0.7.0,<1.0

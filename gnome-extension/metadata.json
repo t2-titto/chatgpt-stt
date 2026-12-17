@@ -1,7 +1,7 @@
 {
   "uuid": "chatgpt-stt@abed.local",
   "name": "ChatGPT Speech to Text",
-  "description": "Toggle microphone dictation with Caps Lock and paste the transcript into the focused app.",
+  "description": "Hold Caps Lock to dictate speech-to-text and paste the transcript into the focused app.",
   "shell-version": ["50"],
   "version": 1
 }

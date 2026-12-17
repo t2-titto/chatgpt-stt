@@ -6,7 +6,8 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const ACCELERATOR = '<Caps_Lock>';
+const ACCELERATOR = 'F13';
+const XKB_OPTION = 'custom:caps_f13';
 const SIGUSR1 = 10;
 const SIGTERM = 15;
 
@@ -16,31 +17,48 @@ export default class ChatGPTSttExtension extends Extension {
         this._stopping = false;
         this._disabled = false;
         this._focusedWindow = null;
+        this._activatedId = 0;
+        this._deactivatedId = 0;
+        this._actionId = 0;
+
         this._inputSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
         this._oldXkbOptions = this._inputSettings.get_strv('xkb-options');
-        this._newXkbOptions = [...this._oldXkbOptions];
-        if (!this._newXkbOptions.includes('caps:none'))
-            this._newXkbOptions.push('caps:none');
+        this._newXkbOptions = this._oldXkbOptions.filter(opt => opt !== 'caps:none');
+        if (!this._newXkbOptions.includes(XKB_OPTION))
+            this._newXkbOptions.push(XKB_OPTION);
 
         if (this._newXkbOptions.join('\0') !== this._oldXkbOptions.join('\0'))
             this._inputSettings.set_strv('xkb-options', this._newXkbOptions);
 
+        const releaseFlag = Meta.KeyBindingFlags.TRIGGER_RELEASE ?? 0;
+        if (!releaseFlag) {
+            this._restoreXkbOptions();
+            Main.notify('ChatGPT STT', 'Mutter TRIGGER_RELEASE is unavailable in this GNOME Shell version.');
+            logError(new Error('Meta.KeyBindingFlags.TRIGGER_RELEASE is undefined'), 'ChatGPT STT');
+            return;
+        }
+
         this._actionId = global.display.grab_accelerator(
             ACCELERATOR,
-            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT | releaseFlag
         );
         if (!this._actionId) {
-            this._restoreCapsLock();
-            Main.notify('ChatGPT STT', 'Caps Lock shortcut could not be registered. No settings were kept.');
+            this._restoreXkbOptions();
+            Main.notify('ChatGPT STT', `Could not register ${ACCELERATOR} push-to-talk shortcut.`);
             logError(new Error(`Failed to register ${ACCELERATOR}`), 'ChatGPT STT');
             return;
         }
 
-        this._acceleratorId = global.display.connect('accelerator-activated', (_display, action) => {
+        this._activatedId = global.display.connect('accelerator-activated', (_display, action) => {
             if (action === this._actionId)
-                this._toggle();
+                this._onPress();
         });
-        Main.notify('ChatGPT STT', 'Ready. Press Caps Lock to start, then press it again to transcribe.');
+        this._deactivatedId = global.display.connect('accelerator-deactivated', (_display, action) => {
+            if (action === this._actionId)
+                this._onRelease();
+        });
+
+        Main.notify('ChatGPT STT', 'Ready. Hold Caps Lock to speak, release to transcribe.');
     }
 
     disable() {
@@ -49,22 +67,29 @@ export default class ChatGPTSttExtension extends Extension {
             try {
                 this._proc.send_signal(SIGTERM);
             } catch (error) {
-                logError(error, 'ChatGPT STT: stopping recorder');
+                logError(error, 'ChatGPT STT: cancelling recorder');
             }
         }
         this._proc = null;
-        if (this._acceleratorId) {
-            global.display.disconnect(this._acceleratorId);
-            this._acceleratorId = 0;
+        this._stopping = false;
+        this._focusedWindow = null;
+
+        if (this._activatedId) {
+            global.display.disconnect(this._activatedId);
+            this._activatedId = 0;
+        }
+        if (this._deactivatedId) {
+            global.display.disconnect(this._deactivatedId);
+            this._deactivatedId = 0;
         }
         if (this._actionId) {
             global.display.ungrab_accelerator(this._actionId);
             this._actionId = 0;
         }
-        this._restoreCapsLock();
+        this._restoreXkbOptions();
     }
 
-    _restoreCapsLock() {
+    _restoreXkbOptions() {
         if (!this._inputSettings || !this._newXkbOptions || !this._oldXkbOptions)
             return;
         const current = this._inputSettings.get_strv('xkb-options');
@@ -73,28 +98,31 @@ export default class ChatGPTSttExtension extends Extension {
         this._inputSettings = null;
     }
 
-    _toggle() {
-        if (this._stopping) {
-            Main.notify('ChatGPT STT', 'Finishing the previous dictation.');
-            return;
-        }
-
-        if (this._proc) {
-            this._stopping = true;
-            Main.notify('ChatGPT STT', 'Transcribing…');
+    _resolveRunnerPath() {
+        const cfgFile = this.dir.get_child('config.json');
+        if (cfgFile.query_exists(null)) {
             try {
-                this._proc.send_signal(SIGUSR1);
+                const [ok, bytes] = cfgFile.load_contents(null);
+                if (ok) {
+                    const cfg = JSON.parse(new TextDecoder().decode(bytes));
+                    if (cfg && typeof cfg.runner === 'string' && cfg.runner.length > 0)
+                        return cfg.runner;
+                }
             } catch (error) {
-                logError(error, 'ChatGPT STT: stopping microphone');
-                this._finishWithError('Could not stop microphone capture.');
+                logError(error, 'ChatGPT STT: reading config.json');
             }
-            return;
         }
-
-        this._focusedWindow = global.display.get_focus_window();
-        const runner = GLib.build_filenamev([
+        return GLib.build_filenamev([
             GLib.get_home_dir(), '.local', 'opt', 'chatgpt-stt', 'gnome-extension', 'ptt_runner.py',
         ]);
+    }
+
+    _onPress() {
+        if (this._disabled || this._stopping || this._proc)
+            return;
+
+        this._focusedWindow = global.display.get_focus_window();
+        const runner = this._resolveRunnerPath();
         try {
             this._proc = Gio.Subprocess.new(
                 ['/usr/bin/python3', runner],
@@ -106,7 +134,7 @@ export default class ChatGPTSttExtension extends Extension {
             return;
         }
 
-        Main.notify('ChatGPT STT', 'Recording. Press Caps Lock again to finish.');
+        Main.notify('ChatGPT STT', 'Recording… release Caps Lock to transcribe.');
         this._proc.communicate_utf8_async(null, null, (proc, result) => {
             let stdout = '';
             let stderr = '';
@@ -129,9 +157,24 @@ export default class ChatGPTSttExtension extends Extension {
         });
     }
 
+    _onRelease() {
+        if (this._disabled || !this._proc || this._stopping)
+            return;
+
+        this._stopping = true;
+        Main.notify('ChatGPT STT', 'Transcribing…');
+        try {
+            this._proc.send_signal(SIGUSR1);
+        } catch (error) {
+            logError(error, 'ChatGPT STT: stopping microphone');
+            this._finishWithError('Could not stop microphone capture.');
+        }
+    }
+
     _finishWithError(message) {
         this._proc = null;
         this._stopping = false;
+        this._focusedWindow = null;
         if (!this._disabled)
             Main.notify('ChatGPT STT', message);
     }
@@ -143,6 +186,10 @@ export default class ChatGPTSttExtension extends Extension {
         } catch (_error) {
             const detail = stderr.trim().split('\n').pop();
             this._finishWithError(detail || 'Transcription returned no readable result.');
+            return;
+        }
+        if (result.cancelled) {
+            this._focusedWindow = null;
             return;
         }
         if (result.error) {
