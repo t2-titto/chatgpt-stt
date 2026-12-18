@@ -14,6 +14,14 @@ const SIGTERM = 15;
 const MAX_GRAB_ATTEMPTS = 6;
 const GRAB_RETRY_MS = 150;
 const MIN_HOLD_US = 250_000;
+const LEGACY_TERMINALS = new Set(['xterm', 'uxterm', 'urxvt', 'rxvt', 'rxvt-unicode', 'st', 'st-256color']);
+const MODERN_TERMINALS = new Set([
+    'gnome-terminal', 'gnome-terminal-server', 'kgx', 'org.gnome.console',
+    'ptyxis', 'org.gnome.ptyxis', 'kitty', 'alacritty', 'konsole', 'wezterm',
+    'org.wezfurlong.wezterm', 'xfce4-terminal', 'tilix', 'terminator',
+    'mate-terminal', 'lxterminal', 'foot', 'ghostty', 'com.mitchellh.ghostty',
+    'rio', 'sakura', 'guake', 'tilda', 'qterminal', 'hyper', 'tabby', 'warp',
+]);
 
 export default class ChatGPTSttExtension extends Extension {
     enable() {
@@ -27,6 +35,8 @@ export default class ChatGPTSttExtension extends Extension {
         this._actionId = 0;
         this._grabTimerId = 0;
         this._releaseTimerId = 0;
+        this._pasteTimerId = 0;
+        this._virtualKeyboard = null;
 
         this._inputSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
         this._oldXkbOptions = this._inputSettings.get_strv('xkb-options');
@@ -102,6 +112,11 @@ export default class ChatGPTSttExtension extends Extension {
             GLib.source_remove(this._releaseTimerId);
             this._releaseTimerId = 0;
         }
+        if (this._pasteTimerId) {
+            GLib.source_remove(this._pasteTimerId);
+            this._pasteTimerId = 0;
+        }
+        this._virtualKeyboard = null;
 
         if (this._proc) {
             try {
@@ -266,7 +281,7 @@ export default class ChatGPTSttExtension extends Extension {
         const currentWindow = global.display.get_focus_window();
         if (this._focusedWindow && currentWindow === this._focusedWindow) {
             try {
-                this._pasteClipboard();
+                this._pasteClipboard(currentWindow);
             } catch (error) {
                 logError(error, 'ChatGPT STT: paste failed');
             }
@@ -274,15 +289,45 @@ export default class ChatGPTSttExtension extends Extension {
         this._focusedWindow = null;
     }
 
-    _pasteClipboard() {
-        const seat = Clutter.get_default_backend().get_default_seat();
-        const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-        if (!keyboard)
+    _pasteClipboard(focusWindow) {
+        if (!this._virtualKeyboard) {
+            const seat = global.stage.context.get_backend().get_default_seat();
+            this._virtualKeyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        }
+        if (!this._virtualKeyboard)
             throw new Error('GNOME could not create a virtual keyboard for pasting.');
-        const now = GLib.get_monotonic_time();
-        keyboard.notify_keyval(now, Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
-        keyboard.notify_keyval(now + 1, Clutter.KEY_v, Clutter.KeyState.PRESSED);
-        keyboard.notify_keyval(now + 2, Clutter.KEY_v, Clutter.KeyState.RELEASED);
-        keyboard.notify_keyval(now + 3, Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+
+        const wmClass = (focusWindow?.get_wm_class() ?? '').toLowerCase();
+        const ctrl = Clutter.KEY_Control_L ?? 0xffe3;
+        const shift = Clutter.KEY_Shift_L ?? 0xffe1;
+        const vKey = Clutter.KEY_v ?? 0x0076;
+        const insertKey = Clutter.KEY_Insert ?? 0xff63;
+
+        let keyvals;
+        if (LEGACY_TERMINALS.has(wmClass))
+            keyvals = [shift, insertKey];
+        else if (MODERN_TERMINALS.has(wmClass))
+            keyvals = [ctrl, shift, vKey];
+        else
+            keyvals = [ctrl, vKey];
+
+        const baseUs = GLib.get_monotonic_time();
+        for (let i = 0; i < keyvals.length; i++)
+            this._virtualKeyboard.notify_keyval(baseUs + i * 1000, keyvals[i], Clutter.KeyState.PRESSED);
+
+        if (this._pasteTimerId) {
+            GLib.source_remove(this._pasteTimerId);
+            this._pasteTimerId = 0;
+        }
+        const keyboard = this._virtualKeyboard;
+        this._pasteTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20, () => {
+            this._pasteTimerId = 0;
+            if (!this._disabled && keyboard) {
+                const relBaseUs = GLib.get_monotonic_time();
+                for (let j = keyvals.length - 1; j >= 0; j--)
+                    keyboard.notify_keyval(relBaseUs + (keyvals.length - 1 - j) * 1000, keyvals[j], Clutter.KeyState.RELEASED);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 }
