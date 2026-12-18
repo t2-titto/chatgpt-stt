@@ -147,15 +147,15 @@ export default class ChatGPTSttExtension extends Extension {
     }
 
     _showHud(labelText, dotColor) {
-        this._stopPulse();
-        if (!this._hud) {
-            this._hud = new St.BoxLayout({
-                reactive: false,
-                can_focus: false,
-                vertical: false,
-                style: 'background-color: rgba(20, 22, 28, 0.92); border-radius: 999px; padding: 8px 16px; border: 1px solid rgba(255, 255, 255, 0.14); spacing: 10px;',
-                opacity: 0,
-            });
+        try {
+            this._stopPulse();
+            if (!this._hud) {
+                this._hud = new St.BoxLayout({
+                    reactive: false,
+                    can_focus: false,
+                    style: 'background-color: rgba(20, 22, 28, 0.92); border-radius: 999px; padding: 8px 16px; border: 1px solid rgba(255, 255, 255, 0.14); spacing: 10px;',
+                    opacity: 0,
+                });
             this._hudDot = new St.Widget({
                 width: 10,
                 height: 10,
@@ -199,19 +199,22 @@ export default class ChatGPTSttExtension extends Extension {
 
         this._pulseUp = false;
         this._hudDot.set_pivot_point(0.5, 0.5);
-        this._pulseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 420, () => {
-            if (!this._hudDot)
-                return GLib.SOURCE_REMOVE;
-            this._pulseUp = !this._pulseUp;
-            this._hudDot.ease({
-                opacity: this._pulseUp ? 120 : 255,
-                scale_x: this._pulseUp ? 0.82 : 1.15,
-                scale_y: this._pulseUp ? 0.82 : 1.15,
-                duration: 380,
-                mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+            this._pulseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 420, () => {
+                if (!this._hudDot)
+                    return GLib.SOURCE_REMOVE;
+                this._pulseUp = !this._pulseUp;
+                this._hudDot.ease({
+                    opacity: this._pulseUp ? 120 : 255,
+                    scale_x: this._pulseUp ? 0.82 : 1.15,
+                    scale_y: this._pulseUp ? 0.82 : 1.15,
+                    duration: 380,
+                    mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+                });
+                return GLib.SOURCE_CONTINUE;
             });
-            return GLib.SOURCE_CONTINUE;
-        });
+        } catch (error) {
+            logError(error, 'ChatGPT STT: HUD');
+        }
     }
 
     _hideHud() {

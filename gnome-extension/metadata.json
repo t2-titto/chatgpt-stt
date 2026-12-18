@@ -3,5 +3,5 @@
   "name": "ChatGPT Speech to Text",
   "description": "Hold Caps Lock to dictate speech-to-text and paste the transcript into the focused app.",
   "shell-version": ["50"],
-  "version": 3
+  "version": 4
 }
