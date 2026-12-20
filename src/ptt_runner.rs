@@ -92,7 +92,7 @@ async fn main() {
     };
 
     let mut recorder = match Command::new("parec")
-        .args(["--format=s16le", "--rate=48000", "--channels=1"])
+        .args(["--latency-msec=40", "--format=s16le", "--rate=48000", "--channels=1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

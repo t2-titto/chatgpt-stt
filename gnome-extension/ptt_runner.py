@@ -102,7 +102,7 @@ def main() -> int:
     try:
         try:
             recorder = subprocess.Popen(
-                [parec_exe, "--format=s16le", "--rate=48000", "--channels=1"],
+                [parec_exe, "--latency-msec=40", "--format=s16le", "--rate=48000", "--channels=1"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 bufsize=0,

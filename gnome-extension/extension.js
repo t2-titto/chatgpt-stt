@@ -37,6 +37,8 @@ export default class ChatGPTSttExtension extends Extension {
         this._releaseTimerId = 0;
         this._pasteTimerId = 0;
         this._virtualKeyboard = null;
+        this._hud = null;
+        this._hudLabel = null;
 
         this._inputSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
         this._oldXkbOptions = this._inputSettings.get_strv('xkb-options');
@@ -116,6 +118,7 @@ export default class ChatGPTSttExtension extends Extension {
             GLib.source_remove(this._pasteTimerId);
             this._pasteTimerId = 0;
         }
+        this._destroyHud();
         this._virtualKeyboard = null;
 
         if (this._proc) {
@@ -153,6 +156,80 @@ export default class ChatGPTSttExtension extends Extension {
         if (current.join('\0') === this._newXkbOptions.join('\0'))
             this._inputSettings.set_strv('xkb-options', this._oldXkbOptions);
         this._inputSettings = null;
+    }
+
+    _showHud(labelText) {
+        try {
+            if (!this._hud) {
+                this._hud = new St.BoxLayout({
+                    reactive: false,
+                    can_focus: false,
+                    style: 'background-color: rgba(20, 22, 28, 0.92); border-radius: 999px; padding: 8px 18px; border: 1px solid rgba(255, 255, 255, 0.14);',
+                    opacity: 0,
+                });
+                this._hudLabel = new St.Label({
+                    text: labelText,
+                    y_align: Clutter.ActorAlign.CENTER,
+                    style: 'color: #f4f4f5; font-size: 13px; font-weight: 600;',
+                });
+                this._hud.add_child(this._hudLabel);
+                Main.layoutManager.addChrome(this._hud, {affectsStruts: false});
+
+                const monitor = Main.layoutManager.primaryMonitor;
+                if (monitor) {
+                    const x = monitor.x + Math.floor((monitor.width - this._hud.width) / 2);
+                    const y = monitor.y + monitor.height - 96;
+                    this._hud.set_position(x, y);
+                }
+                this._hud.set_pivot_point(0.5, 0.5);
+                this._hud.set_scale(0.92, 0.92);
+                this._hud.ease({
+                    opacity: 255,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    duration: 160,
+                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                });
+            } else {
+                this._hudLabel.set_text(labelText);
+                const monitor = Main.layoutManager.primaryMonitor;
+                if (monitor) {
+                    const x = monitor.x + Math.floor((monitor.width - this._hud.width) / 2);
+                    const y = monitor.y + monitor.height - 96;
+                    this._hud.set_position(x, y);
+                }
+            }
+        } catch (error) {
+            logError(error, 'ChatGPT STT: HUD');
+        }
+    }
+
+    _hideHud() {
+        if (!this._hud)
+            return;
+        const hud = this._hud;
+        this._hud = null;
+        this._hudLabel = null;
+        hud.ease({
+            opacity: 0,
+            scale_x: 0.92,
+            scale_y: 0.92,
+            duration: 160,
+            mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onComplete: () => {
+                Main.layoutManager.removeChrome(hud);
+                hud.destroy();
+            },
+        });
+    }
+
+    _destroyHud() {
+        if (this._hud) {
+            Main.layoutManager.removeChrome(this._hud);
+            this._hud.destroy();
+            this._hud = null;
+            this._hudLabel = null;
+        }
     }
 
     _resolveRunnerPath() {
@@ -193,6 +270,7 @@ export default class ChatGPTSttExtension extends Extension {
             return;
         }
 
+        this._showHud('Listening…');
         const spawnedProc = this._proc;
         spawnedProc.communicate_utf8_async(null, null, (proc, result) => {
             let stdout = '';
@@ -221,6 +299,7 @@ export default class ChatGPTSttExtension extends Extension {
             return;
 
         this._stopping = true;
+        this._showHud('Transcribing…');
 
         const targetProc = this._proc;
         const elapsedUs = GLib.get_monotonic_time() - this._pressStartedAt;
@@ -251,10 +330,12 @@ export default class ChatGPTSttExtension extends Extension {
         this._proc = null;
         this._stopping = false;
         this._focusedWindow = null;
+        this._hideHud();
         logError(new Error(message), 'ChatGPT STT');
     }
 
     _handleResult(stdout, stderr) {
+        this._hideHud();
         let result;
         try {
             result = JSON.parse(stdout.trim());
