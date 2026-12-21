@@ -1,31 +1,24 @@
 [package]
-name = "chatgpt-stt"
+name = "f10-dictation"
 version = "0.1.0"
 edition = "2021"
-description = "Fast Rust speech-to-text CLI and push-to-talk runner for ChatGPT/Codex dictation endpoints"
-
-[[bin]]
-name = "chatgpt-stt"
-path = "src/main.rs"
-
-[[bin]]
-name = "ptt-runner"
-path = "src/ptt_runner.rs"
 
 [dependencies]
+anyhow = "1.0"
+arboard = "3.4"
 base64 = "0.22"
-clap = { version = "4", features = ["derive"] }
+cpal = "0.15"
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "default_fonts"] }
+egui = "0.31"
+evdev = { version = "0.12", features = ["tokio"] }
 futures-util = "0.3"
-http = "1"
-libc = "0.2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["full"] }
+raw-window-handle = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["full"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
-uuid = { version = "1", features = ["v4"] }
-
-[profile.release]
-lto = true
-codegen-units = 1
-strip = true
+# tokio-tungstenite 0.26 does not select a rustls provider by itself; ring is small and explicit.
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+unicode-bidi = "0.3"
+uuid = { version = "1.11", features = ["v4"] }
+x11rb = { version = "0.13", features = ["xtest", "randr"] }

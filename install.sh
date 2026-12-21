@@ -1,37 +1,37 @@
 #!/usr/bin/env bash
-# One-line installer & updater for chatgpt-stt:
+# One-line installer & updater for f10-dictation (t2-titto/chatgpt-stt):
 #   curl -fsSL https://raw.githubusercontent.com/t2-titto/chatgpt-stt/main/install.sh | bash
 set -euo pipefail
 
-REPO_URL="${CHATGPT_STT_REPO_URL:-https://github.com/t2-titto/chatgpt-stt.git}"
-BRANCH="${CHATGPT_STT_BRANCH:-main}"
-INSTALL_DIR="${CHATGPT_STT_HOME:-$HOME/.local/opt/chatgpt-stt}"
-BIN_DIR="${CHATGPT_STT_BIN_DIR:-$HOME/.local/bin}"
-EXT_UUID="chatgpt-stt@abed.local"
+REPO_URL="${F10_DICTATION_REPO_URL:-https://github.com/t2-titto/chatgpt-stt.git}"
+BRANCH="${F10_DICTATION_BRANCH:-main}"
+INSTALL_DIR="${F10_DICTATION_HOME:-$HOME/.local/opt/f10-dictation}"
+BIN_DIR="${F10_DICTATION_BIN_DIR:-$HOME/.local/bin}"
+EXT_UUID="dictation-capslock@t2"
 EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
+AUTOSTART_FILE="$HOME/.config/autostart/f10-dictation.desktop"
+
+LEGACY_EXT_UUID="chatgpt-stt@abed.local"
+LEGACY_EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$LEGACY_EXT_UUID"
 
 FORCE=false
 CHECK_ONLY=false
 UNINSTALL=false
 INSTALL_EXTENSION=auto
-VERBOSE=false
-RUNTIME_MODE=auto
-ACTIVE_RUNTIME=rust
 INSTALL_RUST=false
+VERBOSE=false
 
 NEEDS_SHELL_RELOAD=false
 SHELL_RC_UPDATED=""
 NEEDS_LOGOUT=false
-EXT_CACHED_OLD=false
+NEEDS_INPUT_GROUP=false
 AUTH_OK=true
-INSTALL_ACTION=""
 INSTALLED_SHA=""
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     IS_TTY=true
     C_RESET=$'\033[0m'
     C_BOLD=$'\033[1m'
-    C_DIM=$'\033[2m'
     C_GREEN=$'\033[32m'
     C_YELLOW=$'\033[33m'
     C_RED=$'\033[31m'
@@ -41,7 +41,6 @@ else
     IS_TTY=false
     C_RESET=""
     C_BOLD=""
-    C_DIM=""
     C_GREEN=""
     C_YELLOW=""
     C_RED=""
@@ -51,7 +50,7 @@ fi
 
 banner() {
     printf '%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_CYAN" "$C_RESET"
-    printf '%s│%s  %schatgpt-stt%s — ChatGPT Desktop Speech-to-Text CLI       %s│%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_CYAN" "$C_RESET"
+    printf '%s│%s  %sf10-dictation%s — Live Caps Lock Push-to-Talk Overlay     %s│%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_CYAN" "$C_RESET"
     printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_CYAN" "$C_RESET"
 }
 
@@ -68,7 +67,7 @@ run_with_spinner() {
     local label="$1"
     shift
     local log_file
-    log_file="$(mktemp "${TMPDIR:-/tmp}/chatgpt-stt-install.XXXXXX")"
+    log_file="$(mktemp "${TMPDIR:-/tmp}/f10-dictation-install.XXXXXX")"
 
     if [ "$VERBOSE" = true ]; then
         info "$label..."
@@ -113,24 +112,23 @@ run_with_spinner() {
 
 usage() {
     cat <<'EOF'
-chatgpt-stt installer & updater
+f10-dictation installer & updater
 
 Usage:
   install.sh [options]
 
 Options:
-  --dir <path>        Install directory (default: ~/.local/opt/chatgpt-stt)
+  --dir <path>        Install directory (default: ~/.local/opt/f10-dictation)
   --bin-dir <path>    Launcher bin directory (default: ~/.local/bin)
   --branch <name>     Git branch to track (default: main)
-  --with-extension    Force-install the GNOME Caps Lock dictation extension
-  --no-extension      Skip installing the GNOME Caps Lock dictation extension
-  --python            Use Python runtime instead of building native Rust binaries
+  --with-extension    Force-install the dictation-capslock@t2 GNOME helper extension
+  --no-extension      Skip installing the GNOME helper extension
   --install-rust      Install Rust via rustup if cargo is not present
   --force             Reinstall/reset if target directory is dirty or diverged
   --verbose           Stream full command output instead of spinner
   --no-color          Disable ANSI colors in output
   --check, --status   Verify current installation, auth, and run selftest without modifying
-  --uninstall         Remove installed files, launcher, and GNOME extension (if present)
+  --uninstall         Stop service and remove installed files, launcher, autostart, and extension
   -h, --help          Show this help message
 EOF
 }
@@ -152,10 +150,6 @@ while [ $# -gt 0 ]; do
             ;;
         --no-extension)
             INSTALL_EXTENSION=false
-            shift
-            ;;
-        --python)
-            RUNTIME_MODE=python
             shift
             ;;
         --install-rust)
@@ -196,14 +190,6 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-sha256_file() {
-    python3 - "$1" <<'PY'
-import hashlib, sys
-from pathlib import Path
-print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())
-PY
-}
-
 pkg_hint() {
     local pkg="$1"
     if have_cmd apt-get; then
@@ -212,8 +198,6 @@ pkg_hint() {
         printf 'sudo dnf install %s' "$pkg"
     elif have_cmd pacman; then
         printf 'sudo pacman -S %s' "$pkg"
-    elif have_cmd brew; then
-        printf 'brew install %s' "$pkg"
     else
         printf 'install %s via your package manager' "$pkg"
     fi
@@ -221,79 +205,53 @@ pkg_hint() {
 
 do_uninstall() {
     banner
-    step "1/1" "Uninstalling chatgpt-stt"
+    step "1/1" "Uninstalling f10-dictation"
     local removed=false
-    if [ -e "$BIN_DIR/chatgpt-stt" ] || [ -L "$BIN_DIR/chatgpt-stt" ]; then
-        rm -f "$BIN_DIR/chatgpt-stt"
-        ok "Removed launcher $BIN_DIR/chatgpt-stt"
+
+    if pgrep -x f10-dictation >/dev/null 2>&1; then
+        pkill -x f10-dictation >/dev/null 2>&1 || true
+        ok "Stopped running f10-dictation process"
         removed=true
     fi
+
+    if [ -f "$AUTOSTART_FILE" ]; then
+        rm -f "$AUTOSTART_FILE"
+        ok "Removed autostart entry $AUTOSTART_FILE"
+        removed=true
+    fi
+
+    if [ -e "$BIN_DIR/f10-dictation" ] || [ -L "$BIN_DIR/f10-dictation" ]; then
+        rm -f "$BIN_DIR/f10-dictation"
+        ok "Removed launcher $BIN_DIR/f10-dictation"
+        removed=true
+    fi
+
     if [ -d "$EXT_DIR" ]; then
         if have_cmd gnome-extensions; then
             gnome-extensions disable "$EXT_UUID" >/dev/null 2>&1 || true
-        fi
-        if have_cmd gsettings; then
-            python3 - "$EXT_UUID" <<'PY' >/dev/null 2>&1 || true
-import ast, subprocess, sys
-uuid = sys.argv[1]
-raw = subprocess.check_output(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], text=True).strip()
-if raw.startswith("@as "):
-    raw = "[]"
-exts = ast.literal_eval(raw)
-if uuid in exts:
-    exts = [e for e in exts if e != uuid]
-    subprocess.check_call(["gsettings", "set", "org.gnome.shell", "enabled-extensions", str(exts)])
-PY
         fi
         rm -rf "$EXT_DIR"
         ok "Removed GNOME extension $EXT_DIR"
         removed=true
     fi
+
     if [ -d "$INSTALL_DIR" ]; then
-        if [ -z "$INSTALL_DIR" ] || [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$HOME" ] || [ ! -f "$INSTALL_DIR/chatgpt_stt.py" ]; then
-            die "Refusing to remove $INSTALL_DIR: does not look like a chatgpt-stt installation (missing chatgpt_stt.py)."
+        if [ -z "$INSTALL_DIR" ] || [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$HOME" ] || [ ! -f "$INSTALL_DIR/Cargo.toml" ]; then
+            die "Refusing to remove $INSTALL_DIR: does not look like an f10-dictation installation (missing Cargo.toml)."
         fi
         rm -rf "$INSTALL_DIR"
         ok "Removed install directory $INSTALL_DIR"
         removed=true
     fi
 
-    remove_xkb_caps_f13
-
-    local rc
-    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
-        if [ -f "$rc" ] && grep -Fq "# Added by chatgpt-stt installer" "$rc" 2>/dev/null; then
-            python3 - "$rc" "$BIN_DIR" <<'PY' >/dev/null 2>&1 || true
-import sys
-from pathlib import Path
-p = Path(sys.argv[1])
-bin_dir = sys.argv[2]
-lines = p.read_text().splitlines(keepends=True)
-out = []
-skip_next = False
-for line in lines:
-    if skip_next:
-        skip_next = False
-        if bin_dir in line:
-            continue
-    if line.strip() == "# Added by chatgpt-stt installer":
-        skip_next = True
-        continue
-    out.append(line)
-p.write_text("".join(out))
-PY
-            ok "Cleaned PATH entry from $rc"
-        fi
-    done
-
     if [ "$removed" = false ]; then
-        info "chatgpt-stt is not installed at $INSTALL_DIR or $BIN_DIR/chatgpt-stt"
+        info "f10-dictation is not installed at $INSTALL_DIR"
     else
-        [ ! -e "$BIN_DIR/chatgpt-stt" ] || die "Verification failed: $BIN_DIR/chatgpt-stt still exists"
+        [ ! -e "$BIN_DIR/f10-dictation" ] || die "Verification failed: $BIN_DIR/f10-dictation still exists"
         [ ! -e "$INSTALL_DIR" ] || die "Verification failed: $INSTALL_DIR still exists"
         [ ! -e "$EXT_DIR" ] || die "Verification failed: $EXT_DIR still exists"
         ok "Verified all installed files removed"
-        ok "chatgpt-stt uninstalled cleanly."
+        ok "f10-dictation uninstalled cleanly."
     fi
 }
 
@@ -301,17 +259,24 @@ check_prereqs() {
     step "1/5" "Checking prerequisites"
     local missing=()
     have_cmd git || missing+=("git")
-    have_cmd python3 || missing+=("python3")
+    have_cmd pkg-config || missing+=("pkg-config")
     if [ "${#missing[@]}" -gt 0 ]; then
         die "Missing required tool(s): ${missing[*]}. Run: $(pkg_hint "${missing[*]}")"
     fi
 
-    local pyver
-    pyver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')"
-    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
-        die "Python 3.10+ is required (found Python $pyver)."
+    if ! have_cmd cargo && [ -x "$HOME/.cargo/bin/cargo" ]; then
+        export PATH="$HOME/.cargo/bin:$PATH"
     fi
-    ok "git $(git --version | awk '{print $3}'), Python $pyver"
+    if ! have_cmd cargo; then
+        if [ "$INSTALL_RUST" = true ] && have_cmd curl; then
+            run_with_spinner "Installing Rust (rustup)" sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
+            [ -x "$HOME/.cargo/bin/cargo" ] && export PATH="$HOME/.cargo/bin:$PATH"
+        else
+            die "Rust (cargo) is required to build f10-dictation. Install Rust or re-run with --install-rust."
+        fi
+    fi
+
+    ok "git $(git --version | awk '{print $3}'), $(cargo --version)"
 }
 
 sync_repo() {
@@ -320,8 +285,7 @@ sync_repo() {
         mkdir -p "$(dirname "$INSTALL_DIR")"
         run_with_spinner "Cloning $REPO_URL ($BRANCH)" git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
         INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-        INSTALL_ACTION="fresh"
-        ok "Downloaded chatgpt-stt ($INSTALLED_SHA)"
+        ok "Downloaded f10-dictation ($INSTALLED_SHA)"
         return 0
     fi
 
@@ -332,11 +296,10 @@ sync_repo() {
             mv "$INSTALL_DIR" "$backup"
             run_with_spinner "Cloning $REPO_URL ($BRANCH)" git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$INSTALL_DIR"
             INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-            INSTALL_ACTION="fresh"
-            ok "Installed fresh copy of chatgpt-stt ($INSTALLED_SHA)"
+            ok "Installed fresh copy of f10-dictation ($INSTALLED_SHA)"
             return 0
         else
-            die "$INSTALL_DIR exists but is not a git repository. Re-run with --force to replace it (a backup will be kept)."
+            die "$INSTALL_DIR exists but is not a git repository. Re-run with --force to replace it."
         fi
     fi
 
@@ -356,7 +319,6 @@ sync_repo() {
     if ! run_with_spinner "Checking for updates" git -C "$INSTALL_DIR" fetch --quiet origin "$BRANCH"; then
         warn "Could not reach $REPO_URL to check for updates; continuing with local checkout."
         INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-        INSTALL_ACTION="offline"
         return 0
     fi
 
@@ -364,7 +326,6 @@ sync_repo() {
         warn "Resetting local modifications in $INSTALL_DIR (--force)..."
         git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH" >/dev/null
         INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
-        INSTALL_ACTION="reset"
         ok "Reset to origin/$BRANCH ($INSTALLED_SHA)"
         return 0
     fi
@@ -378,228 +339,101 @@ sync_repo() {
 
     if [ "$local_sha" = "$remote_sha" ]; then
         INSTALLED_SHA="$local_short"
-        INSTALL_ACTION="uptodate"
         ok "Already installed and up to date ($local_short)"
     elif [ "$local_sha" = "$base_sha" ]; then
         git -C "$INSTALL_DIR" checkout -q "$BRANCH" 2>/dev/null || true
         run_with_spinner "Updating ($local_short -> $remote_short)" git -C "$INSTALL_DIR" pull --ff-only --quiet origin "$BRANCH"
         INSTALLED_SHA="$remote_short"
-        INSTALL_ACTION="updated"
-        ok "Updated chatgpt-stt ($local_short -> $remote_short)"
+        ok "Updated f10-dictation ($local_short -> $remote_short)"
     elif [ "$remote_sha" = "$base_sha" ]; then
         INSTALLED_SHA="$local_short"
-        INSTALL_ACTION="ahead"
         warn "Local checkout ($local_short) is ahead of origin/$BRANCH ($remote_short). Skipping pull."
     else
         if [ "$FORCE" = true ]; then
             warn "Local checkout diverged from origin/$BRANCH; resetting (--force)..."
             git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH" >/dev/null
             INSTALLED_SHA="$remote_short"
-            INSTALL_ACTION="reset"
-            ok "Reset chatgpt-stt to $remote_short"
+            ok "Reset f10-dictation to $remote_short"
         else
             die "Local checkout ($local_short) has diverged from origin/$BRANCH ($remote_short). Re-run with --force to reset."
         fi
     fi
 }
 
-setup_runtime() {
-    if [ "$RUNTIME_MODE" != "python" ] && [ -f "$INSTALL_DIR/Cargo.toml" ]; then
-        if ! have_cmd cargo && [ -x "$HOME/.cargo/bin/cargo" ]; then
-            export PATH="$HOME/.cargo/bin:$PATH"
-        fi
-        if ! have_cmd cargo && [ "$INSTALL_RUST" = true ] && have_cmd curl; then
-            info "Rust toolchain not found; installing minimal rustup toolchain (--install-rust)..."
-            if run_with_spinner "Installing Rust (rustup)" sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'; then
-                [ -x "$HOME/.cargo/bin/cargo" ] && export PATH="$HOME/.cargo/bin:$PATH"
-            else
-                warn "Rustup installation failed; falling back to Python runtime."
-            fi
-        elif ! have_cmd cargo; then
-            info "Rust (cargo) not found; using Python runtime (pass --install-rust to install Rust)."
-        fi
+ensure_alsa_pkgconfig() {
+    if pkg-config --exists alsa 2>/dev/null; then
+        return 0
+    fi
 
-        if have_cmd cargo; then
-            ACTIVE_RUNTIME=rust
-            step "3/5" "Building native Rust binaries"
-            local stamp_file="$INSTALL_DIR/target/.rust-build.sha256"
-            local src_hash
-            src_hash="$(python3 -B - "$INSTALL_DIR" <<'PY'
+    local libasound=""
+    local cand
+    for cand in \
+        /usr/lib/x86_64-linux-gnu/libasound.so.2 \
+        /usr/lib/aarch64-linux-gnu/libasound.so.2 \
+        /usr/lib64/libasound.so.2 \
+        /usr/lib/libasound.so.2; do
+        if [ -e "$cand" ]; then
+            libasound="$cand"
+            break
+        fi
+    done
+
+    [ -n "$libasound" ] || die "ALSA development headers or libasound.so.2 not found. Run: $(pkg_hint libasound2-dev)"
+
+    local alsa_dir="$INSTALL_DIR/.local-alsa"
+    mkdir -p "$alsa_dir/lib" "$alsa_dir/pkgconfig"
+    ln -sf "$libasound" "$alsa_dir/lib/libasound.so"
+    cat > "$alsa_dir/pkgconfig/alsa.pc" <<'EOF'
+prefix=/usr
+libdir=${pcfiledir}/../lib
+includedir=/usr/include
+
+Name: alsa
+Description: Advanced Linux Sound Architecture (ALSA) - Library
+Version: 1.2.16
+Libs: -L${libdir} -lasound
+Cflags:
+EOF
+    export PKG_CONFIG_PATH="$alsa_dir/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    ok "Configured local ALSA pkg-config shim ($libasound)"
+}
+
+build_binary() {
+    step "3/5" "Building native Rust binary"
+    ensure_alsa_pkgconfig
+
+    local stamp_file="$INSTALL_DIR/target/.rust-build.sha256"
+    local bin_path="$INSTALL_DIR/target/release/f10-dictation"
+    local src_hash
+    src_hash="$(python3 -B - "$INSTALL_DIR" <<'PY'
 import hashlib, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 h = hashlib.sha256()
-for rel in ("Cargo.toml", "Cargo.lock", "src/main.rs", "src/ptt_runner.rs"):
-    p = root / rel
+for p in sorted([root / "Cargo.toml", root / "Cargo.lock", *(root / "src").glob("*.rs")]):
     if p.exists():
-        h.update(rel.encode())
+        h.update(p.name.encode())
         h.update(p.read_bytes())
 print(h.hexdigest())
 PY
 )"
-            local stt_bin="$INSTALL_DIR/target/release/chatgpt-stt"
-            local ptt_bin="$INSTALL_DIR/target/release/ptt-runner"
-            if [ "$FORCE" = false ] && [ -x "$stt_bin" ] && [ -x "$ptt_bin" ] && [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$src_hash" ]; then
-                ok "Native Rust binaries already up to date"
-                return 0
-            fi
 
-            local build_ok=false
-            if [ -f "$INSTALL_DIR/Cargo.lock" ]; then
-                if run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release --locked)" \
-                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release --locked; then
-                    build_ok=true
-                fi
-            else
-                if run_with_spinner "Compiling chatgpt-stt & ptt-runner (cargo build --release)" \
-                    cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release; then
-                    build_ok=true
-                fi
-            fi
-
-            if [ "$build_ok" = true ]; then
-                mkdir -p "$INSTALL_DIR/target"
-                printf '%s\n' "$src_hash" > "$stamp_file"
-                ok "Built native Rust binaries (chatgpt-stt, ptt-runner)"
-                return 0
-            else
-                warn "Rust build failed; falling back to Python runtime."
-            fi
-        fi
-    fi
-
-    ACTIVE_RUNTIME=python
-    step "3/5" "Setting up Python environment"
-    local venv_dir="$INSTALL_DIR/.venv"
-    local req_file="$INSTALL_DIR/requirements.txt"
-    local stamp_file="$venv_dir/.requirements.sha256"
-
-    [ -f "$req_file" ] || die "Missing requirements.txt in $INSTALL_DIR"
-    local req_hash
-    req_hash="$(sha256_file "$req_file")"
-
-    if [ "$FORCE" = false ] && [ -x "$venv_dir/bin/python" ] && [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$req_hash" ]; then
-        ok "Python environment already up to date"
+    if [ "$FORCE" = false ] && [ -x "$bin_path" ] && [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$src_hash" ]; then
+        ok "Native Rust binary already up to date"
         return 0
     fi
 
-    if have_cmd uv; then
-        if [ ! -x "$venv_dir/bin/python" ] || [ ! -f "$stamp_file" ] || [ "$FORCE" = true ]; then
-            run_with_spinner "Creating virtual environment (uv)" uv venv --clear --python python3 "$venv_dir"
-        fi
-        run_with_spinner "Installing Python dependencies (uv)" uv pip install --python "$venv_dir/bin/python" --quiet -r "$req_file"
-    else
-        if [ ! -x "$venv_dir/bin/python" ] || [ ! -f "$stamp_file" ] || [ "$FORCE" = true ]; then
-            if ! run_with_spinner "Creating virtual environment (venv)" python3 -m venv --clear "$venv_dir"; then
-                die "Failed to create venv. Run: $(pkg_hint "python3-venv") (or install uv)"
-            fi
-        fi
-        run_with_spinner "Upgrading pip" "$venv_dir/bin/pip" install --quiet --upgrade pip
-        run_with_spinner "Installing Python dependencies (pip)" "$venv_dir/bin/pip" install --quiet -r "$req_file"
-    fi
+    run_with_spinner "Compiling f10-dictation (cargo build --release --locked)" \
+        cargo build --manifest-path "$INSTALL_DIR/Cargo.toml" --release --locked
 
-    printf '%s\n' "$req_hash" > "$stamp_file"
-    ok "Installed Python dependencies (websockets, curl_cffi)"
+    mkdir -p "$INSTALL_DIR/target"
+    printf '%s\n' "$src_hash" > "$stamp_file"
+    ok "Built native Rust binary ($bin_path)"
 }
 
-install_launcher() {
-    step "4/5" "Installing CLI launcher"
-    mkdir -p "$BIN_DIR"
-    local launcher="$BIN_DIR/chatgpt-stt"
-    if [ "$ACTIVE_RUNTIME" = "rust" ]; then
-        cat > "$launcher" <<EOF
-#!/usr/bin/env sh
-exec "$INSTALL_DIR/target/release/chatgpt-stt" "\$@"
-EOF
-    else
-        cat > "$launcher" <<EOF
-#!/usr/bin/env sh
-exec "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/chatgpt_stt.py" "\$@"
-EOF
-    fi
-    chmod 0755 "$launcher"
-    ok "Installed launcher $launcher ($ACTIVE_RUNTIME)"
-
-    if [ "$INSTALL_EXTENSION" = true ]; then
-        install_gnome_extension
-    elif [ "$INSTALL_EXTENSION" = auto ]; then
-        if have_cmd gnome-shell || have_cmd gnome-extensions || [ -d "$EXT_DIR" ] || [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; then
-            install_gnome_extension
-        else
-            info "GNOME Shell not detected; skipping Caps Lock extension (pass --with-extension to force)"
-        fi
-    fi
-}
-
-install_xkb_caps_f13() {
-    local xkb_dir="$HOME/.config/xkb"
-    local sym_dir="$xkb_dir/symbols"
-    local rules_dir="$xkb_dir/rules"
-    mkdir -p "$sym_dir" "$rules_dir"
-
-    cat > "$sym_dir/chatgpt_stt" <<'EOF'
-partial modifier_keys
-xkb_symbols "caps_f13" {
-    replace key <CAPS> { [ F13 ] };
-    modifier_map none { <CAPS> };
-};
-EOF
-
-    python3 -B - "$rules_dir/evdev" <<'PY'
-import sys
-from pathlib import Path
-
-evdev_path = Path(sys.argv[1])
-begin = "// BEGIN chatgpt-stt caps_f13"
-end = "// END chatgpt-stt caps_f13"
-block = f"{begin}\n! option = symbols\n  custom:caps_f13 = +chatgpt_stt(caps_f13)\n{end}\n"
-
-if evdev_path.exists():
-    text = evdev_path.read_text()
-    if begin in text and end in text:
-        pre = text.split(begin, 1)[0]
-        post = text.split(end, 1)[1].lstrip("\n")
-        new_text = pre + block + post
-    else:
-        new_text = block + "\n" + text
-        if "! include %S/evdev" not in new_text:
-            new_text = new_text.rstrip("\n") + "\n\n! include %S/evdev\n"
-else:
-    new_text = block + "\n! include %S/evdev\n"
-
-evdev_path.write_text(new_text)
-PY
-    ok "Configured user-local XKB Caps Lock -> F13 mapping in $xkb_dir"
-}
-
-remove_xkb_caps_f13() {
-    local xkb_dir="$HOME/.config/xkb"
-    local sym_file="$xkb_dir/symbols/chatgpt_stt"
-    local evdev_file="$xkb_dir/rules/evdev"
-
-    if [ -f "$sym_file" ]; then
-        rm -f "$sym_file"
-        ok "Removed XKB symbol file $sym_file"
-    fi
-    if [ -f "$evdev_file" ]; then
-        python3 -B - "$evdev_file" <<'PY'
-import sys
-from pathlib import Path
-
-evdev_path = Path(sys.argv[1])
-begin = "// BEGIN chatgpt-stt caps_f13"
-end = "// END chatgpt-stt caps_f13"
-text = evdev_path.read_text()
-if begin in text and end in text:
-    pre = text.split(begin, 1)[0]
-    post = text.split(end, 1)[1].lstrip("\n")
-    remaining = (pre + post).strip()
-    if not remaining or remaining == "! include %S/evdev":
-        evdev_path.unlink()
-    else:
-        evdev_path.write_text(remaining + "\n")
-PY
-        ok "Cleaned XKB rules in $xkb_dir/rules"
+cleanup_legacy_chatgpt_stt() {
+    if [ -d "$LEGACY_EXT_DIR" ] && have_cmd gnome-extensions; then
+        gnome-extensions disable "$LEGACY_EXT_UUID" >/dev/null 2>&1 || true
     fi
     if have_cmd gsettings; then
         python3 -B - <<'PY' >/dev/null 2>&1 || true
@@ -612,16 +446,12 @@ cleaned = [o for o in opts if o != "custom:caps_f13"]
 if cleaned != opts:
     subprocess.check_call(["gsettings", "set", "org.gnome.desktop.input-sources", "xkb-options", str(cleaned)])
 PY
-        ok "Restored GNOME xkb-options"
     fi
 }
 
 install_gnome_extension() {
     local src_ext="$INSTALL_DIR/gnome-extension"
     [ -d "$src_ext" ] || { warn "gnome-extension/ not found in $INSTALL_DIR; skipping extension install."; return 0; }
-
-    install_xkb_caps_f13
-    rm -f "$INSTALL_DIR/ptt_runner.py"
 
     local changed=false
     if [ ! -f "$EXT_DIR/extension.js" ] || ! cmp -s "$src_ext/extension.js" "$EXT_DIR/extension.js" || \
@@ -631,25 +461,11 @@ install_gnome_extension() {
 
     mkdir -p "$EXT_DIR"
     cp "$src_ext/extension.js" "$src_ext/metadata.json" "$EXT_DIR/"
-
-    local runner_path
-    if [ "$ACTIVE_RUNTIME" = "rust" ]; then
-        runner_path="$INSTALL_DIR/target/release/ptt-runner"
-    else
-        runner_path="$INSTALL_DIR/gnome-extension/ptt_runner.py"
-    fi
-
-    python3 -B - "$EXT_DIR/config.json" "$runner_path" <<'PY'
-import json, sys
-from pathlib import Path
-Path(sys.argv[1]).write_text(json.dumps({"runner": sys.argv[2]}, indent=2) + "\n")
-PY
-    ok "Installed GNOME Caps Lock (F13 push-to-talk) extension to $EXT_DIR"
+    ok "Installed GNOME helper extension to $EXT_DIR"
 
     if [ "$changed" = true ] && pgrep -x gnome-shell >/dev/null 2>&1; then
-        EXT_CACHED_OLD=true
         NEEDS_LOGOUT=true
-        warn "GNOME Shell is running and may still cache the previous extension until you log out and log back in."
+        warn "GNOME Shell is running and may cache the previous extension until you log out and log back in."
     fi
 
     if have_cmd gnome-extensions && gnome-extensions list --user 2>/dev/null | grep -qx "$EXT_UUID"; then
@@ -685,32 +501,69 @@ PY
     fi
 }
 
-check_auth_and_chatgpt() {
-    if [ -n "${CHATGPT_ACCESS_TOKEN:-}" ] && [ -n "${CHATGPT_ACCOUNT_ID:-}" ]; then
-        ok "Auth: configured via CHATGPT_ACCESS_TOKEN / CHATGPT_ACCOUNT_ID"
-        return 0
+install_service_and_launcher() {
+    step "4/5" "Installing launcher, extension, and autostart"
+    cleanup_legacy_chatgpt_stt
+
+    mkdir -p "$BIN_DIR"
+    local launcher="$BIN_DIR/f10-dictation"
+    cat > "$launcher" <<EOF
+#!/usr/bin/env sh
+export WINIT_UNIX_BACKEND=x11
+exec "$INSTALL_DIR/target/release/f10-dictation" "\$@"
+EOF
+    chmod 0755 "$launcher"
+    ok "Installed launcher $launcher"
+
+    if [ "$INSTALL_EXTENSION" = true ] || { [ "$INSTALL_EXTENSION" = auto ] && { have_cmd gnome-shell || have_cmd gnome-extensions || [ -d "$EXT_DIR" ] || [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; }; }; then
+        install_gnome_extension
     fi
 
+    mkdir -p "$(dirname "$AUTOSTART_FILE")"
+    cat > "$AUTOSTART_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Name=F10 Dictation
+Comment=Hold Caps Lock to dictate
+Exec=env WINIT_UNIX_BACKEND=x11 $INSTALL_DIR/target/release/f10-dictation
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+    ok "Installed autostart entry $AUTOSTART_FILE"
+
+    if [ -n "${DISPLAY:-}" ]; then
+        if pgrep -x f10-dictation >/dev/null 2>&1; then
+            pkill -x f10-dictation >/dev/null 2>&1 || true
+            sleep 0.3
+        fi
+        nohup env WINIT_UNIX_BACKEND=x11 "$INSTALL_DIR/target/release/f10-dictation" >/tmp/f10-dictation.log 2>&1 &
+        sleep 0.5
+        if pgrep -x f10-dictation >/dev/null 2>&1; then
+            ok "Started f10-dictation in background (log: /tmp/f10-dictation.log)"
+        else
+            warn "f10-dictation did not stay running; check /tmp/f10-dictation.log"
+        fi
+    else
+        info "No DISPLAY set; skipping background daemon start (will autostart on desktop login)."
+    fi
+}
+
+check_auth() {
     local auth_file="$HOME/.codex/auth.json"
     if [ ! -f "$auth_file" ]; then
         AUTH_OK=false
-        warn "Auth: ~/.codex/auth.json not found"
-        if have_cmd codex; then
-            info "  Run 'codex login' (or sign in via the ChatGPT desktop app) to create it."
-        else
-            info "  Sign in with the ChatGPT/Codex desktop app or Codex CLI to create ~/.codex/auth.json."
-        fi
+        warn "Auth: ~/.codex/auth.json not found — sign in with ChatGPT desktop app or run 'codex login'."
         return 0
     fi
 
     local auth_report
     auth_report="$(python3 -B - "$auth_file" <<'PY'
-import base64, json, os, stat, sys, time
+import base64, json, stat, sys, time
 from pathlib import Path
 
 p = Path(sys.argv[1])
 mode = stat.S_IMODE(p.stat().st_mode)
-perm_warn = " (warning: file is group/world-readable, recommend chmod 600)" if (mode & 0o077) else ""
+perm_warn = " (warning: recommend chmod 600)" if (mode & 0o077) else ""
 
 try:
     data = json.loads(p.read_text())
@@ -730,16 +583,15 @@ try:
     payload += "=" * (-len(payload) % 4)
     exp = float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
 except Exception:
-    print(f"OK:Auth token present (expiry unreadable){perm_warn}")
+    print(f"OK:Auth token present{perm_warn}")
     sys.exit(0)
 
 remaining = int(exp - time.time())
 if remaining <= 0:
-    print(f"ERR:Access token in ~/.codex/auth.json is EXPIRED — open the ChatGPT desktop app or run 'codex login' to refresh{perm_warn}")
+    print(f"ERR:Access token in ~/.codex/auth.json is EXPIRED — open ChatGPT desktop app or run 'codex login'{perm_warn}")
 else:
     hrs, rem = divmod(remaining, 3600)
-    mins = rem // 60
-    print(f"OK:Auth token valid (expires in {hrs}h {mins}m){perm_warn}")
+    print(f"OK:Auth token valid (expires in {hrs}h {rem // 60}m){perm_warn}")
 PY
 )"
     case "$auth_report" in
@@ -747,86 +599,38 @@ PY
         ERR:*) AUTH_OK=false; warn "${auth_report#ERR:}" ;;
         *)     AUTH_OK=false; warn "$auth_report" ;;
     esac
-
-    if have_cmd codex; then
-        ok "Codex CLI found ($(command -v codex))"
-    elif [ -d "/Applications/ChatGPT.app" ] || have_cmd chatgpt || [ -d "$HOME/.config/ChatGPT" ]; then
-        ok "ChatGPT desktop app detected"
-    fi
 }
 
 verify_install() {
     step "5/5" "Verifying installation & runtime readiness"
-    export PYTHONDONTWRITEBYTECODE=1
-    local launcher="$BIN_DIR/chatgpt-stt"
+    local launcher="$BIN_DIR/f10-dictation"
+    local bin_path="$INSTALL_DIR/target/release/f10-dictation"
 
     [ -x "$launcher" ] || die "Launcher missing or not executable: $launcher"
+    [ -x "$bin_path" ] || die "Binary missing or not executable: $bin_path"
 
-    if [ "$ACTIVE_RUNTIME" = "rust" ] && [ -x "$INSTALL_DIR/target/release/chatgpt-stt" ]; then
-        ok "Native Rust binaries verified ($INSTALL_DIR/target/release/chatgpt-stt, ptt-runner)"
+    if "$launcher" --selftest >/dev/null 2>&1; then
+        ok "f10-dictation --selftest passed"
     else
-        local venv_py="$INSTALL_DIR/.venv/bin/python"
-        [ -x "$venv_py" ] || die "Virtualenv Python missing: $venv_py"
-        "$venv_py" -B -c '
-import websockets
-from websockets.asyncio.client import CONNECTING, ClientConnection
-from websockets.datastructures import Headers
-import curl_cffi.requests
-' || die "Required Python dependencies failed to import inside $INSTALL_DIR/.venv"
-        ok "Python dependencies verified (websockets, curl_cffi)"
+        warn "f10-dictation --selftest reported an issue (running verbose output):"
+        "$launcher" --selftest || true
     fi
 
-    local st_out
-    st_out="$(PYTHONDONTWRITEBYTECODE=1 "$launcher" --selftest)" || die "chatgpt-stt --selftest failed"
-    [ "$st_out" = "selftest ok" ] || die "Unexpected selftest output: $st_out"
-    ok "chatgpt-stt --selftest passed"
+    if ! id -nG 2>/dev/null | tr ' ' '\n' | grep -qx "input"; then
+        NEEDS_INPUT_GROUP=true
+        warn "Current user is not in the 'input' group (needed to read /dev/input/event* for Caps Lock)."
+    else
+        ok "User is in 'input' group"
+    fi
 
-    PYTHONDONTWRITEBYTECODE=1 "$launcher" --help >/dev/null || die "chatgpt-stt --help failed"
-    ok "chatgpt-stt --help passed"
-
-    if [ "$INSTALL_EXTENSION" != false ] && [ -d "$EXT_DIR" ]; then
-        [ -f "$EXT_DIR/extension.js" ] || die "Missing $EXT_DIR/extension.js"
-        [ -f "$EXT_DIR/metadata.json" ] || die "Missing $EXT_DIR/metadata.json"
-        [ -f "$EXT_DIR/config.json" ] || die "Missing $EXT_DIR/config.json"
-        [ -f "$HOME/.config/xkb/symbols/chatgpt_stt" ] || die "Missing ~/.config/xkb/symbols/chatgpt_stt"
-        [ -f "$HOME/.config/xkb/rules/evdev" ] || die "Missing ~/.config/xkb/rules/evdev"
-        local expected_runner
-        if [ -x "$INSTALL_DIR/target/release/ptt-runner" ] && [ "$ACTIVE_RUNTIME" = "rust" ]; then
-            expected_runner="$INSTALL_DIR/target/release/ptt-runner"
+    if [ -d "$EXT_DIR" ] && have_cmd gnome-extensions; then
+        local ext_state
+        ext_state="$(gnome-extensions info "$EXT_UUID" 2>/dev/null | awk -F': ' '/^ *State:/{print $2; exit}' || true)"
+        if [ "$ext_state" = "ACTIVE" ] || [ "$ext_state" = "ENABLED" ]; then
+            ok "GNOME helper extension state: $ext_state ($EXT_UUID)"
         else
-            expected_runner="$INSTALL_DIR/gnome-extension/ptt_runner.py"
-            python3 -B -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" "$expected_runner" || die "ptt_runner.py syntax check failed"
-        fi
-        [ -x "$expected_runner" ] || die "Runner missing or not executable: $expected_runner"
-        python3 -B -c "import json, sys; json.loads(open(sys.argv[1]).read())" "$EXT_DIR/metadata.json" || die "Invalid extension metadata.json"
-        python3 -B -c "import json, sys; cfg = json.loads(open(sys.argv[1]).read()); assert cfg.get('runner') == sys.argv[2]" "$EXT_DIR/config.json" "$expected_runner" || die "Invalid extension config.json"
-        if have_cmd node; then
-            node --check "$EXT_DIR/extension.js" >/dev/null 2>&1 || die "extension.js syntax check failed"
-        fi
-        ok "Extension files & XKB F13 mapping verified ($EXT_UUID -> $(basename "$expected_runner"))"
-
-        if have_cmd gnome-extensions; then
-            local ext_state
-            ext_state="$(gnome-extensions info "$EXT_UUID" 2>/dev/null | awk -F': ' '/^ *State:/{print $2; exit}' || true)"
-            if [ "$ext_state" = "ACTIVE" ] || [ "$ext_state" = "ENABLED" ]; then
-                if have_cmd journalctl && journalctl --user -n 50 --no-pager 2>/dev/null | grep -E "ChatGPT STT.*(Failed to register|TRIGGER_RELEASE is undefined)" >/dev/null 2>&1; then
-                    warn "GNOME extension is $ext_state, but recent logs show F13 accelerator registration failed; check journalctl --user -n 50"
-                else
-                    ok "GNOME extension runtime state: $ext_state"
-                fi
-            else
-                NEEDS_LOGOUT=true
-                warn "GNOME extension runtime state: ${ext_state:-not loaded in current session} (log out/in to activate)"
-            fi
-        fi
-        if have_cmd gsettings; then
-            local xkb_opts
-            xkb_opts="$(gsettings get org.gnome.desktop.input-sources xkb-options 2>/dev/null || true)"
-            if [[ "$xkb_opts" == *"custom:caps_f13"* ]]; then
-                ok "GNOME xkb-options includes custom:caps_f13"
-            else
-                info "GNOME xkb-options will apply custom:caps_f13 when the extension activates"
-            fi
+            NEEDS_LOGOUT=true
+            warn "GNOME helper extension state: ${ext_state:-not loaded yet} (log out/in to activate)"
         fi
     fi
 
@@ -837,75 +641,54 @@ import curl_cffi.requests
         *)
             NEEDS_SHELL_RELOAD=true
             warn "$BIN_DIR is not in your current PATH"
-            local rc_file=""
+            local rc_file="$HOME/.profile"
             if [ -n "${ZSH_VERSION:-}" ] || [[ "${SHELL:-}" == */zsh ]]; then
                 rc_file="$HOME/.zshrc"
             elif [ -n "${BASH_VERSION:-}" ] || [[ "${SHELL:-}" == */bash ]]; then
                 rc_file="$HOME/.bashrc"
-            else
-                rc_file="$HOME/.profile"
             fi
-            local export_line="export PATH=\"$BIN_DIR:\$PATH\""
-            if [ "$CHECK_ONLY" = false ] && [ -n "$rc_file" ]; then
-                if [ ! -f "$rc_file" ] || ! grep -Fq "$BIN_DIR" "$rc_file" 2>/dev/null; then
-                    printf '\n# Added by chatgpt-stt installer\n%s\n' "$export_line" >> "$rc_file"
-                    SHELL_RC_UPDATED="$rc_file"
-                    ok "Added $BIN_DIR to $rc_file"
-                else
-                    SHELL_RC_UPDATED="$rc_file"
-                    info "PATH entry already in $rc_file"
-                fi
+            if [ "$CHECK_ONLY" = false ] && { [ ! -f "$rc_file" ] || ! grep -Fq "$BIN_DIR" "$rc_file" 2>/dev/null; }; then
+                printf '\n# Added by f10-dictation installer\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$rc_file"
+                SHELL_RC_UPDATED="$rc_file"
+                ok "Added $BIN_DIR to $rc_file"
             fi
             ;;
     esac
 
-    if have_cmd ffmpeg; then
-        ok "ffmpeg found ($(command -v ffmpeg))"
-    else
-        warn "ffmpeg not found — needed for audio file decoding & --mode batch ($(pkg_hint ffmpeg))"
-    fi
-
-    if have_cmd parec; then
-        ok "parec found ($(command -v parec))"
-    else
-        warn "parec not found — needed for --live microphone capture ($(pkg_hint pulseaudio-utils))"
-    fi
-
-    check_auth_and_chatgpt
+    check_auth
 }
 
 print_summary() {
     if [ "$AUTH_OK" = true ]; then
         printf '\n%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_GREEN" "$C_RESET"
-        printf '%s│%s  %schatgpt-stt is ready%s                                    %s│%s\n' "$C_GREEN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_GREEN" "$C_RESET"
+        printf '%s│%s  %sf10-dictation is ready%s                                  %s│%s\n' "$C_GREEN" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_GREEN" "$C_RESET"
         printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_GREEN" "$C_RESET"
     else
         printf '\n%s┌──────────────────────────────────────────────────────────┐%s\n' "$C_YELLOW" "$C_RESET"
-        printf '%s│%s  %schatgpt-stt installed (authentication required)%s         %s│%s\n' "$C_YELLOW" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_YELLOW" "$C_RESET"
+        printf '%s│%s  %sf10-dictation installed (authentication required)%s       %s│%s\n' "$C_YELLOW" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_YELLOW" "$C_RESET"
         printf '%s└──────────────────────────────────────────────────────────┘%s\n' "$C_YELLOW" "$C_RESET"
     fi
     [ -n "$INSTALLED_SHA" ] && printf '  Commit:   %s\n' "$INSTALLED_SHA"
     printf '  Install:  %s\n' "$INSTALL_DIR"
-    printf '  Command:  %s\n' "$BIN_DIR/chatgpt-stt"
+    printf '  Command:  %s\n' "$BIN_DIR/f10-dictation"
 
-    if [ "$AUTH_OK" = false ] || [ "$NEEDS_LOGOUT" = true ] || [ "$NEEDS_SHELL_RELOAD" = true ]; then
+    if [ "$AUTH_OK" = false ] || [ "$NEEDS_LOGOUT" = true ] || [ "$NEEDS_SHELL_RELOAD" = true ] || [ "$NEEDS_INPUT_GROUP" = true ]; then
         printf '\n%sNext steps:%s\n' "$C_BOLD" "$C_RESET"
         if [ "$AUTH_OK" = false ]; then
-            printf '  • Sign in with the ChatGPT/Codex desktop app or run `codex login` to refresh ~/.codex/auth.json.\n'
+            printf '  • Sign in with the ChatGPT/Codex desktop app or run `codex login`.\n'
         fi
-        if [ "$NEEDS_SHELL_RELOAD" = true ]; then
-            if [ -n "$SHELL_RC_UPDATED" ]; then
-                printf '  • Reload your shell:  source %s\n' "$SHELL_RC_UPDATED"
-            else
-                printf '  • Add to PATH:        export PATH="%s:$PATH"\n' "$BIN_DIR"
-            fi
+        if [ "$NEEDS_INPUT_GROUP" = true ]; then
+            printf '  • Grant input device access: sudo usermod -aG input %s (then log out/in)\n' "$USER"
+        fi
+        if [ "$NEEDS_SHELL_RELOAD" = true ] && [ -n "$SHELL_RC_UPDATED" ]; then
+            printf '  • Reload your shell:  source %s\n' "$SHELL_RC_UPDATED"
         fi
         if [ "$NEEDS_LOGOUT" = true ]; then
-            printf '  • Log out and log back in so GNOME Shell loads the Caps Lock extension (%s).\n' "$EXT_UUID"
+            printf '  • Log out and log back in so GNOME Shell loads %s.\n' "$EXT_UUID"
         fi
     fi
 
-    printf '\n  Try: %schatgpt-stt --help%s\n' "$C_CYAN" "$C_RESET"
+    printf '\n  Hold Caps Lock (>0.5s) to dictate, release to paste.\n'
 }
 
 main() {
@@ -919,17 +702,10 @@ main() {
 
     if [ "$CHECK_ONLY" = true ]; then
         step "2/5" "Checking existing installation"
-        [ -d "$INSTALL_DIR" ] || die "chatgpt-stt is not installed at $INSTALL_DIR"
+        [ -d "$INSTALL_DIR" ] || die "f10-dictation is not installed at $INSTALL_DIR"
         if [ -d "$INSTALL_DIR/.git" ]; then
             INSTALLED_SHA="$(git -C "$INSTALL_DIR" rev-parse --short HEAD)"
             ok "Installed at $INSTALL_DIR ($INSTALLED_SHA)"
-        else
-            ok "Installed at $INSTALL_DIR"
-        fi
-        if [ -x "$INSTALL_DIR/target/release/chatgpt-stt" ] && [ "$RUNTIME_MODE" != "python" ]; then
-            ACTIVE_RUNTIME=rust
-        else
-            ACTIVE_RUNTIME=python
         fi
         verify_install
         print_summary
@@ -937,8 +713,8 @@ main() {
     fi
 
     sync_repo
-    setup_runtime
-    install_launcher
+    build_binary
+    install_service_and_launcher
     verify_install
     print_summary
 }

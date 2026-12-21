@@ -1,7 +1,7 @@
 work/
-.venv/
 target/
+.local-alsa/
+.venv/
 __pycache__/
 *.py[cod]
-*$py.class
 .DS_Store

@@ -1,7 +1,7 @@
 {
-  "uuid": "chatgpt-stt@abed.local",
-  "name": "ChatGPT Speech to Text",
-  "description": "Hold Caps Lock to dictate speech-to-text and paste the transcript into the focused app.",
-  "shell-version": ["50"],
-  "version": 7
+  "uuid": "dictation-capslock@t2",
+  "name": "Dictation Helper",
+  "description": "Commits or pastes dictated text into focused Wayland/Xwayland windows and reverts Caps Lock state after hold-to-dictate without using RemoteDesktop.",
+  "shell-version": ["50", "51"],
+  "version": 1
 }
